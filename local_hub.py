@@ -263,7 +263,7 @@ def list_local_items(folders: LocalFolders, now: Optional[datetime] = None) -> L
         if os.path.isdir(path):
             if not drive_sync.is_go_folder_name(name):
                 continue
-            videos, images = _list_project_files(path)
+            videos, images, script = _list_project_files(path)
             items.append(
                 drive_sync.RawItem(
                     id=path,
@@ -273,6 +273,7 @@ def list_local_items(folders: LocalFolders, now: Optional[datetime] = None) -> L
                     modified_time=_mtime_of(path),
                     videos=videos,
                     images=images,
+                    script=script,
                 )
             )
         elif drive_sync.is_raw_video_name(name):
@@ -290,7 +291,7 @@ def list_local_items(folders: LocalFolders, now: Optional[datetime] = None) -> L
 
 
 def _list_project_files(folder: str):
-    """The videos and scans inside one GO_ folder, naturally sorted."""
+    """The videos, scans and script file inside one GO_ folder, naturally sorted."""
     children = []
     for name in os.listdir(folder):
         path = os.path.join(folder, name)
@@ -304,9 +305,16 @@ def _list_project_files(folder: str):
         info for info in drive_sync.sort_naturally(children)
         if drive_sync.is_raw_image_name(info["name"])
     ]
+    script_info = drive_sync.select_script_file(children)
+    script = None
+    if script_info is not None:
+        script = _file_ref(
+            script_info["path"], script_info["name"], _safe_size(script_info["path"])
+        )
     return (
         [_file_ref(info["path"], info["name"], _safe_size(info["path"])) for info in videos],
         [_file_ref(info["path"], info["name"], _safe_size(info["path"])) for info in images],
+        script,
     )
 
 
@@ -357,6 +365,35 @@ def link_or_copy(source: str, destination: str) -> str:
     return destination
 
 
+def select_longest_clip(
+    videos: Sequence["drive_sync.DriveFileRef"],
+    prober: Optional[Callable[[str], Optional[float]]] = None,
+) -> List["drive_sync.DriveFileRef"]:
+    """The one clip a render uses: the longest by probed duration.
+
+    A Short is cut from a single drawing session, so extra clips in the folder
+    are not extra footage — the longest recording is the drawing. Duration is
+    measured with ffprobe (never file size: a short 4K clip can outweigh a
+    long 720p one). A clip whose length cannot be read counts as 0 s; when
+    nothing can be read at all, the first clip in folder order is kept so the
+    run still has something to render instead of failing.
+    """
+    if not videos:
+        return []
+    probe = prober or _probe_duration
+    scored = []
+    for order, clip in enumerate(videos):
+        duration = clip.duration_seconds
+        if duration is None:
+            try:
+                duration = probe(clip.id)
+            except Exception:
+                duration = None
+        scored.append((float(duration or 0.0), -order, clip))
+    best = max(scored, key=lambda item: (item[0], item[1]))
+    return [best[2]]
+
+
 def source_for(
     item: "drive_sync.RawItem",
     folders: LocalFolders,
@@ -386,6 +423,16 @@ def source_for(
                 duration_seconds=duration,
             )
         )
+    if len(videos) > 1:
+        # One Short, one drawing session: only the longest clip is rendered.
+        picked = select_longest_clip(videos, probe)
+        dropped = [clip.name for clip in videos if clip is not picked[0]]
+        print(
+            f"      using the longest clip: {picked[0].name} "
+            f"({(picked[0].duration_seconds or 0):.0f}s); "
+            f"skipping {len(dropped)} shorter clip(s): {', '.join(dropped)}"
+        )
+        videos = picked
     return drive_sync.ProjectSource(
         item_id=item.id,
         name=item.name,
@@ -395,6 +442,7 @@ def source_for(
         videos=videos,
         images=list(item.images),
         fetch=link_or_copy,
+        script=item.script,
     )
 
 

@@ -884,3 +884,97 @@ class JapaneseCueTests(unittest.TestCase):
         cards = telop.plan_cards(words)
         self.assertEqual(len(cards), 1)
         self.assertIn("ポケモンカード", cards[0]["text"])
+
+
+class JapaneseDetectionTests(unittest.TestCase):
+    """The Hokkaido Short: an English narration ending in "…" was captioned as
+    if it were Japanese, because the old CJK check counted the ellipsis as
+    Japanese. Only real kana or kanji counts."""
+
+    def test_an_ellipsis_alone_is_not_japanese(self):
+        self.assertFalse(telop.contains_japanese("…"))
+        self.assertFalse(telop.contains_japanese("The original postcard link is in the description…"))
+        self.assertFalse(telop.contains_japanese("“Hello.” — he said"))
+
+    def test_kana_and_kanji_are_japanese(self):
+        self.assertTrue(telop.contains_japanese("今日はポケモンカードを描きました。"))
+        self.assertTrue(telop.contains_japanese("テスト"))
+        self.assertTrue(telop.contains_japanese("色"))
+
+    def test_mixed_text_counts_when_it_has_japanese(self):
+        self.assertTrue(telop.contains_japanese("Hello ポッキー"))
+        self.assertFalse(telop.contains_japanese(""))
+        self.assertFalse(telop.contains_japanese("123"))
+
+    def test_split_never_strips_english_spaces(self):
+        text = "The original postcard link is in the description."
+        cues = telop.split_japanese_sentences(text)
+        self.assertEqual(cues, [text])
+
+    def test_split_still_works_for_japanese(self):
+        cues = telop.split_japanese_sentences("今日は描きました。明日も描きます。")
+        self.assertEqual(len(cues), 2)
+
+
+class LatinFontTests(unittest.TestCase):
+    """The caption width is measured with the real bundled face, not a guess,
+    so an English line cannot silently overflow the frame."""
+
+    def test_the_bundled_latin_face_is_in_the_repository(self):
+        self.assertTrue(telop.latin_font_available())
+        self.assertTrue(os.path.isfile(telop.LATIN_FONT_FILE))
+        self.assertGreater(os.path.getsize(telop.LATIN_FONT_FILE), 100_000)
+
+    def test_the_default_face_resolves_to_the_bundled_file(self):
+        self.assertEqual(telop.font_path_for(telop.DEFAULT_FONT), telop.LATIN_FONT_FILE)
+
+    def test_the_hokkaido_line_is_measured_with_the_real_face(self):
+        # The old 0.60 em/char guess is wrong in both directions: it overstates
+        # a lowercase line and understates a wide one. A caps-heavy line is
+        # where the guess clips — the real face is wider than the guess says.
+        text = "WATCH THE CREAM SWIRL"
+        measured = telop.text_width(text, telop.SUB_FONT_SIZE, telop.DEFAULT_FONT)
+        guessed = len(text) * telop.SUB_FONT_SIZE * 0.60
+        self.assertGreater(measured, guessed)
+
+    def test_a_line_wider_than_the_band_does_not_fit(self):
+        band = telop.FRAME_WIDTH - 2 * telop.SIDE_MARGIN
+        layout = telop.LineLayout(
+            telop.SUB_FONT_SIZE, band, telop.SUB_MAX_CHARS,
+            telop.DEFAULT_FONT, karaoke_growth=(telop.KARAOKE_SCALE - 100) / 100,
+        )
+        line = "The original postcard link is in the description."
+        self.assertFalse(layout.fits(line))
+        self.assertGreater(layout.rendered_width(line), band)
+
+    def test_the_karaoke_scale_is_inside_the_rendered_width(self):
+        layout = telop.LineLayout(
+            72, 900, 72, telop.DEFAULT_FONT,
+            karaoke_growth=(telop.KARAOKE_SCALE - 100) / 100,
+        )
+        self.assertGreater(layout.rendered_width("Watch the cream"), layout.width("Watch the cream"))
+
+    def test_a_smaller_face_makes_the_short_lines_fit(self):
+        band = telop.FRAME_WIDTH - 2 * telop.SIDE_MARGIN
+        big = telop.LineLayout(
+            72, band, telop.SUB_MAX_CHARS, telop.DEFAULT_FONT,
+            karaoke_growth=(telop.KARAOKE_SCALE - 100) / 100,
+        )
+        small = telop.LineLayout(
+            52, band, telop.SUB_MAX_CHARS, telop.DEFAULT_FONT,
+            karaoke_growth=(telop.KARAOKE_SCALE - 100) / 100,
+        )
+        # 16 characters, over the band at 72 px, inside it at 52 px: the
+        # repair the gate reaches for when a caption overflows.
+        self.assertFalse(big.fits("Wax on the paper"))
+        self.assertTrue(small.fits("Wax on the paper"))
+        self.assertTrue(small.fits("into a postcard"))
+
+    def test_a_japanese_line_is_not_charged_for_karaoke_growth(self):
+        # The growth reserve is Latin-only: a Japanese line keeps the wrap
+        # main had, so a word is never cut in half by it.
+        layout = telop.LineLayout(
+            72, 740, telop.SUB_MAX_CHARS, telop.JP_FONT_FAMILY,
+            karaoke_growth=(telop.KARAOKE_SCALE - 100) / 100,
+        )
+        self.assertEqual(layout.rendered_width("今日はポケモンカード"), layout.width("今日はポケモンカード"))

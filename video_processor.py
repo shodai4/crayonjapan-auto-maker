@@ -126,6 +126,54 @@ def _import_cv2():
     return cv2
 
 
+def _read_image_cv2(cv2, image_path: str, flags: int):
+    """Read an image the Windows-safe way.
+
+    ``cv2.imread`` cannot open a non-ASCII path on Windows (the binding passes
+    the path as UTF-8 bytes and the MSVC CRT reads them in the ANSI codepage,
+    so the file is simply not found). ``np.fromfile`` + ``imdecode`` goes
+    through Python's own Unicode-aware open, so a scan named ``木_009.jpg``
+    reads fine (Hokkaido).
+    """
+    import numpy as np
+
+    try:
+        data = np.fromfile(image_path, dtype=np.uint8)
+    except (OSError, ValueError):
+        return None
+    if data.size == 0:
+        return None
+    try:
+        return cv2.imdecode(data, flags)
+    except Exception:
+        return None
+
+
+def _write_jpeg_cv2(cv2, output_path: str, frame, params) -> bool:
+    """Write a JPEG the Windows-safe way (see :func:`_read_image_cv2`).
+
+    ``cv2.imwrite`` has the same non-ASCII path failure as ``imread``, and the
+    output path carries the artwork name, so it goes through ``imencode`` +
+    ``tofile`` instead. When ``imencode`` is not there at all (a minimal cv2
+    stub), ``imwrite`` is the fallback: it writes the same bytes on an ASCII
+    path, which is all such a stub ever sees.
+    """
+    try:
+        ok, encoded = cv2.imencode(".jpg", frame, params)
+    except Exception:
+        ok, encoded = False, None
+    if ok and encoded is not None:
+        try:
+            encoded.tofile(output_path)
+            return True
+        except (OSError, ValueError):
+            return False
+    try:
+        return bool(cv2.imwrite(output_path, frame, params))
+    except Exception:
+        return False
+
+
 def probe_duration(video_path: str) -> float:
     """Return the source duration in seconds (OpenCV first, ffprobe fallback)."""
     try:
@@ -227,8 +275,8 @@ def extract_keyframes(video_path: str, output_dir: str, count: int = 4) -> List[
         ret, frame = cap.read()
         if ret:
             path = os.path.join(output_dir, f"keyframe_{i}.jpg")
-            cv2.imwrite(path, frame)
-            saved_paths.append(path)
+            if _write_jpeg_cv2(cv2, path, frame, []):
+                saved_paths.append(path)
     cap.release()
     return saved_paths
 
@@ -311,7 +359,7 @@ def _save_last_frame_with_cv2(
             if ok and frame is not None:
                 frame = _shrink_frame(cv2, frame, max_width)
                 params = [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)]
-                return bool(cv2.imwrite(output_image_path, frame, params))
+                return _write_jpeg_cv2(cv2, output_image_path, frame, params)
             if position == 0:
                 break
     except Exception:
@@ -1537,7 +1585,7 @@ def prepare_scanned_artwork(
     import numpy as np
 
     cv2 = _import_cv2()
-    frame = cv2.imread(image_path, cv2.IMREAD_UNCHANGED)
+    frame = _read_image_cv2(cv2, image_path, cv2.IMREAD_UNCHANGED)
     if frame is None:
         raise RuntimeError(f"Could not read the scanned artwork: {image_path}")
     if frame.ndim == 3 and frame.shape[2] == 4:
@@ -1552,7 +1600,7 @@ def prepare_scanned_artwork(
     if directory:
         os.makedirs(directory, exist_ok=True)
     params = [int(cv2.IMWRITE_JPEG_QUALITY), int(jpeg_quality)]
-    if not cv2.imwrite(output_path, frame, params):
+    if not _write_jpeg_cv2(cv2, output_path, frame, params):
         raise RuntimeError(f"Could not write the artwork JPEG: {output_path}")
     if os.path.getsize(output_path) == 0:
         raise RuntimeError(f"The artwork JPEG is empty: {output_path}")

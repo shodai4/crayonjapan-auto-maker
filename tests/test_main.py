@@ -10,6 +10,7 @@ import drive_sync
 import improvement
 import main
 import pdca_state
+import quality_gate
 import telop
 from analytics_updater import CSV_COLUMNS
 
@@ -1331,3 +1332,132 @@ class PaceModeTests(unittest.TestCase):
         self.assertEqual(bundle["plan"]["pace_mode"], "timelapse")
         detected.assert_not_called()
         realtime.assert_not_called()
+
+
+class NarrateTests(unittest.TestCase):
+    """The Hokkaido narration ended in "…" and lost its word timings."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.audio = os.path.join(self.tmp.name, "voice.mp3")
+        self.srt = os.path.join(self.tmp.name, "voice.srt")
+        self.words_path = os.path.join(self.tmp.name, "voice_words.json")
+
+    def _narrate(self, script, language_mode, words):
+        with mock.patch.object(main, "synthesize_voice", new=mock.MagicMock()), \
+                mock.patch.object(main.asyncio, "run", return_value=words), \
+                mock.patch.object(main, "probe_audio_seconds", return_value=8.0):
+            return main._narrate(
+                script, self.audio, self.srt, self.words_path, {}, language_mode, "short"
+            )
+
+    def test_english_with_ellipsis_keeps_its_word_timings(self):
+        words = [
+            {"text": "The", "start": 0.3, "end": 0.6},
+            {"text": "description", "start": 3.0, "end": 3.6},
+        ]
+        got, _ = self._narrate(
+            {"narration": "The original postcard link is in the description…"},
+            "en", words,
+        )
+        self.assertEqual(got, words)
+
+    def test_japanese_narration_is_still_spread_from_sentences(self):
+        got, _ = self._narrate(
+            {"narration": "English fallback",
+             "narration_ja": "今日は描きました。明日も描きます。"},
+            "ja", [],
+        )
+        self.assertEqual(len(got), 2)
+        self.assertLess(got[0]["end"], got[1]["start"] + 0.01)
+
+
+class ClipLocalPathTests(unittest.TestCase):
+    """Work-copy names are ASCII, so OpenCV can open them on Windows."""
+
+    def test_a_japanese_file_name_is_flattened(self):
+        ref = drive_sync.DriveFileRef(id="1", name="木_009.jpg")
+        name = os.path.basename(main._clip_local_path("/work", 0, ref))
+        self.assertTrue(name.isascii())
+        self.assertEqual(name, "00___009.jpg")
+
+    def test_an_ascii_name_is_kept(self):
+        ref = drive_sync.DriveFileRef(id="1", name="clip-01.mp4")
+        name = os.path.basename(main._clip_local_path("/work", 2, ref))
+        self.assertEqual(name, "02_clip-01.mp4")
+
+
+class ScriptReferenceTests(unittest.TestCase):
+    """A script file in the project folder is reference, never a requirement."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _path(self, name, data):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        return path
+
+    def test_a_utf8_script_is_read(self):
+        path = self._path("台本.txt", "ポッキーを描く。\nCreamy swirls.\n".encode("utf-8"))
+        self.assertEqual(main.read_script_reference(path), "ポッキーを描く。\nCreamy swirls.")
+
+    def test_a_cp932_script_falls_back(self):
+        path = self._path("script.txt", "日本語の台本です。".encode("cp932"))
+        self.assertEqual(main.read_script_reference(path), "日本語の台本です。")
+
+    def test_an_empty_script_is_skipped(self):
+        path = self._path("script.txt", b"   \n")
+        self.assertEqual(main.read_script_reference(path, log=lambda *a: None), "")
+
+    def test_a_missing_script_is_skipped(self):
+        self.assertEqual(
+            main.read_script_reference(os.path.join(self.tmp.name, "nope.txt")), ""
+        )
+
+
+class QualityGateWiringTests(ProcessVideoBundleTests):
+    """The gate sits between the mux and the upload: repair, then hold."""
+
+    def _fail(self, fix=None):
+        return quality_gate.GateResult(checks=[
+            quality_gate.CheckResult(
+                "captions" if fix else "still", "fail",
+                "line overflows" if fix else "scan fell back to the clip frame",
+                "captions.overflow" if fix else "still.fallback", fix=fix,
+            )
+        ])
+
+    def _pass(self):
+        return quality_gate.GateResult(checks=[
+            quality_gate.CheckResult("captions", "pass", "ok", "captions.ok")
+        ])
+
+    def test_a_caption_overflow_shrinks_the_face_and_still_uploads(self):
+        with mock.patch.object(
+            main.quality_gate, "run_gate", side_effect=[self._fail("shrink_font"), self._pass()]
+        ), mock.patch.object(main, "write_telop", wraps=main.write_telop) as telop_write:
+            _, _, _, _, upload_short, _ = self._run(upload=True)
+        sizes = [call.kwargs.get("font_size") for call in telop_write.call_args_list]
+        self.assertIn(60, sizes)
+        upload_short.assert_called_once()
+
+    def test_an_unfixable_gate_hold_never_uploads(self):
+        with mock.patch.object(main.quality_gate, "run_gate", return_value=self._fail()):
+            with self.assertRaises(quality_gate.QualityHold):
+                self._run(upload=True)
+
+    def test_a_hold_keeps_a_no_upload_package_for_a_human(self):
+        with mock.patch.object(main.quality_gate, "run_gate", return_value=self._fail()):
+            bundle, _, _, _, upload_short, _ = self._run(upload=False)
+        upload_short.assert_not_called()
+        self.assertTrue(os.path.isdir(bundle["output_dir"]))
+
+    def test_a_disabled_gate_is_never_run(self):
+        self.config["quality_gate"] = {"enabled": False}
+        with mock.patch.object(main.quality_gate, "run_gate") as gate:
+            self._run(upload=True)
+        gate.assert_not_called()

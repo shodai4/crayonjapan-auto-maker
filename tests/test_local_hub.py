@@ -706,5 +706,126 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(local_hub.dump_json({"b": 1, "a": 2}), '{"a": 2, "b": 1}')
 
 
+class LongestClipTests(unittest.TestCase):
+    """One Short, one drawing session: only the longest clip is rendered."""
+
+    def _clip(self, name, duration):
+        return drive_sync.DriveFileRef(id=name, name=name, duration_seconds=duration)
+
+    def test_the_longest_clip_wins(self):
+        clips = [self._clip("part1.mp4", 120.0), self._clip("part2.mp4", 900.0)]
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips)],
+            ["part2.mp4"],
+        )
+
+    def test_a_shorter_finish_clip_does_not_win(self):
+        clips = [self._clip("drawing.mp4", 900.0), self._clip("finish.mp4", 60.0)]
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips)],
+            ["drawing.mp4"],
+        )
+
+    def test_a_single_clip_is_used(self):
+        clips = [self._clip("only.mp4", 45.0)]
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips)],
+            ["only.mp4"],
+        )
+
+    def test_no_duration_at_all_keeps_the_first_clip(self):
+        clips = [self._clip("a.mp4", None), self._clip("b.mp4", None)]
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips, prober=lambda p: None)],
+            ["a.mp4"],
+        )
+
+    def test_a_tie_keeps_the_first_clip(self):
+        clips = [self._clip("a.mp4", 60.0), self._clip("b.mp4", 60.0)]
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips)],
+            ["a.mp4"],
+        )
+
+    def test_a_failed_probe_counts_as_zero(self):
+        clips = [self._clip("a.mp4", None), self._clip("b.mp4", 30.0)]
+
+        def prober(path):
+            raise RuntimeError("ffprobe not found")
+
+        self.assertEqual(
+            [clip.name for clip in local_hub.select_longest_clip(clips, prober=prober)],
+            ["b.mp4"],
+        )
+
+
+class SourceLongestClipTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folders = local_hub.ensure_local_layout(
+            local_hub.load_local_folders(
+                base_dir=os.path.join(self.tmp.name, "base"), environ={}
+            )
+        )
+
+    def _item(self, clips):
+        return drive_sync.RawItem(
+            id=os.path.join(self.folders.raw, "GO_sushi"),
+            name="GO_sushi", kind=drive_sync.KIND_PROJECT, stem="sushi",
+            modified_time=None, videos=clips, images=[],
+        )
+
+    def test_source_for_keeps_only_the_longest_clip(self):
+        item = self._item([
+            drive_sync.DriveFileRef(id="short.mp4", name="short.mp4", duration_seconds=60.0),
+            drive_sync.DriveFileRef(id="long.mp4", name="long.mp4", duration_seconds=900.0),
+            drive_sync.DriveFileRef(id="finish.mp4", name="finish.mp4", duration_seconds=30.0),
+        ])
+        source = local_hub.source_for(item, self.folders, prober=lambda p: 1.0)
+        self.assertEqual([clip.name for clip in source.videos], ["long.mp4"])
+
+    def test_source_for_passes_the_script_file_through(self):
+        script = drive_sync.DriveFileRef(id="script.txt", name="script.txt")
+        item = self._item([
+            drive_sync.DriveFileRef(id="long.mp4", name="long.mp4", duration_seconds=900.0),
+        ])
+        item = drive_sync.RawItem(
+            id=item.id, name=item.name, kind=item.kind, stem=item.stem,
+            modified_time=item.modified_time, videos=item.videos,
+            images=item.images, script=script,
+        )
+        source = local_hub.source_for(item, self.folders, prober=lambda p: 1.0)
+        self.assertEqual(source.script, script)
+
+
+class ScriptFileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.folders = local_hub.ensure_local_layout(
+            local_hub.load_local_folders(
+                base_dir=os.path.join(self.tmp.name, "base"), environ={}
+            )
+        )
+
+    def test_a_go_folder_picks_up_its_script_file(self):
+        folder = os.path.join(self.folders.raw, "GO_sushi")
+        write(os.path.join(folder, "part1.mp4"))
+        write(os.path.join(folder, "台本.txt"), "ポッキーを描く。".encode("utf-8"))
+        items = local_hub.list_local_items(self.folders)
+        self.assertEqual(len(items), 1)
+        self.assertIsNotNone(items[0].script)
+        self.assertEqual(items[0].script.name, "台本.txt")
+
+    def test_a_script_file_is_not_listed_as_a_video(self):
+        folder = os.path.join(self.folders.raw, "GO_sushi")
+        write(os.path.join(folder, "part1.mp4"))
+        write(os.path.join(folder, "notes.md"), b"# notes")
+        items = local_hub.list_local_items(self.folders)
+        self.assertEqual([clip.name for clip in items[0].videos], ["part1.mp4"])
+        self.assertEqual(items[0].script.name, "notes.md")
+
+
 if __name__ == "__main__":
     unittest.main()

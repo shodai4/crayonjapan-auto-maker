@@ -549,6 +549,48 @@ class ScannedArtworkTests(unittest.TestCase):
                 os.path.join(self.tmp.name, "out.jpg"),
             )
 
+    def test_a_japanese_file_name_is_read(self):
+        # The Hokkaido scan 木_009.jpg was classified as an image and then
+        # silently dropped: cv2.imread cannot open a non-ASCII path on
+        # Windows, so the video ended on the last clip frame instead.
+        import cv2
+        import numpy as np
+
+        source = os.path.join(self.tmp.name, "木_009.jpg")
+        target = os.path.join(self.tmp.name, "artwork.jpg")
+        cv2.imwrite(source, np.full((400, 300, 3), 120, dtype=np.uint8))
+
+        vp.prepare_scanned_artwork(source, target)
+
+        written = cv2.imread(target)
+        self.assertEqual(written.shape[:2], (400, 300))
+
+    def test_the_read_does_not_go_through_imread(self):
+        # Proves the imdecode path: even with imread broken, the scan reads.
+        import cv2
+        import numpy as np
+
+        source = os.path.join(self.tmp.name, "木_009.jpg")
+        target = os.path.join(self.tmp.name, "artwork.jpg")
+        cv2.imwrite(source, np.full((400, 300, 3), 120, dtype=np.uint8))
+
+        with mock.patch.object(cv2, "imread", return_value=None):
+            vp.prepare_scanned_artwork(source, target)
+
+        self.assertGreater(os.path.getsize(target), 0)
+
+    def test_a_japanese_output_path_is_written(self):
+        import cv2
+        import numpy as np
+
+        source = os.path.join(self.tmp.name, "scan.jpg")
+        target = os.path.join(self.tmp.name, "作品.jpg")
+        cv2.imwrite(source, np.full((400, 300, 3), 120, dtype=np.uint8))
+
+        vp.prepare_scanned_artwork(source, target)
+
+        self.assertGreater(os.path.getsize(target), 0)
+
 
 class BuildTimelapseTests(unittest.TestCase):
     def setUp(self):

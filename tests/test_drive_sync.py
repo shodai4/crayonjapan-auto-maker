@@ -823,5 +823,40 @@ class CiCredentialTests(unittest.TestCase):
         self.assertIs(build.call_args.kwargs["credentials"], sentinel)
 
 
+class ScriptFileTests(unittest.TestCase):
+    """Which text file in a project folder is the script reference."""
+
+    def test_a_name_with_script_wins(self):
+        files = [
+            {"name": "notes.txt", "path": "notes.txt"},
+            {"name": "my_script.md", "path": "my_script.md"},
+        ]
+        self.assertEqual(ds.select_script_file(files)["name"], "my_script.md")
+
+    def test_a_japanese_name_wins(self):
+        files = [
+            {"name": "notes.txt", "path": "notes.txt"},
+            {"name": "台本.txt", "path": "台本.txt"},
+        ]
+        self.assertEqual(ds.select_script_file(files)["name"], "台本.txt")
+
+    def test_without_a_hint_the_first_text_file_wins(self):
+        files = [
+            {"name": "b_notes.md", "path": "b_notes.md"},
+            {"name": "a_notes.txt", "path": "a_notes.txt"},
+        ]
+        self.assertEqual(ds.select_script_file(files)["name"], "a_notes.txt")
+
+    def test_non_text_files_are_ignored(self):
+        files = [
+            {"name": "part1.mp4", "path": "part1.mp4"},
+            {"name": "scan.jpg", "path": "scan.jpg"},
+        ]
+        self.assertIsNone(ds.select_script_file(files))
+
+    def test_no_files_means_no_script(self):
+        self.assertIsNone(ds.select_script_file([]))
+
+
 if __name__ == "__main__":
     unittest.main()

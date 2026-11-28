@@ -245,6 +245,31 @@ class PromptTests(unittest.TestCase):
         self.assertIn("Hold the reveal", narration_line)
 
 
+class ScriptReferencePromptTests(unittest.TestCase):
+    """A script file in the project folder is Gemini reference, never the narration."""
+
+    def test_the_reference_is_in_the_prompt_with_its_rule(self):
+        prompt = ai_writer.build_script_prompt(
+            "style_B_story", CONFIG,
+            script_reference="ポッキーを描く。Creamy swirls.",
+        )
+        self.assertIn("ポッキーを描く。Creamy swirls.", prompt)
+        self.assertIn("Script reference", prompt)
+        one_line = " ".join(prompt.split())
+        self.assertIn("Do not read it out verbatim", one_line)
+        self.assertIn("use its elements and ideas", one_line)
+
+    def test_no_reference_means_no_reference_block(self):
+        prompt = ai_writer.build_script_prompt("style_B_story", CONFIG)
+        self.assertNotIn("Script reference", prompt)
+
+    def test_an_empty_reference_means_no_reference_block(self):
+        prompt = ai_writer.build_script_prompt(
+            "style_B_story", CONFIG, script_reference="   "
+        )
+        self.assertNotIn("Script reference", prompt)
+
+
 class JapaneseTranslationTests(unittest.TestCase):
     """Gemini returns the Japanese the artist checks before the Short is posted."""
 
