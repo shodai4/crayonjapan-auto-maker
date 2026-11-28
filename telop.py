@@ -63,6 +63,19 @@ JP_FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets",
 JP_FONT_FILE = os.path.join(JP_FONT_DIR, "NotoSansJP-Bold.otf")
 
 
+# The Latin face travels with the repository too: on Windows there is no
+# ``fc-match`` and the PC may not have DejaVu installed, so measuring with a
+# 0.60 em/char guess clipped real lines (Hokkaido). The bundled file is the
+# face libass draws, so the measured width is the drawn width.
+# (DejaVu Sans Bold, see assets/fonts/DejaVu-LICENSE.txt.)
+LATIN_FONT_FILE = os.path.join(JP_FONT_DIR, "DejaVuSans-Bold.ttf")
+
+
+def latin_font_available() -> bool:
+    """True when the bundled Latin face is on disk."""
+    return os.path.isfile(LATIN_FONT_FILE)
+
+
 def japanese_font_available() -> bool:
     """True when the bundled kana/kanji face is on disk."""
     return os.path.isfile(JP_FONT_FILE)
@@ -300,6 +313,34 @@ def contains_cjk(text: str) -> bool:
     return any(_is_cjk(ch) for ch in (text or ""))
 
 
+# Kana and kanji only: the characters that make a narration Japanese. The
+# punctuation in ``_is_cjk`` ("…", curly quotes, "―") is drawn by both faces
+# and says nothing about the language, so it must never flip an English
+# narration onto the Japanese caption path (Hokkaido: a single "…" stripped
+# every space and cut the English text into 16-character chunks).
+_JAPANESE_RANGES = (
+    (0x3040, 0x30FF),  # hiragana, katakana
+    (0x31F0, 0x31FF),  # katakana phonetic extensions
+    (0x3400, 0x4DBF),  # CJK extension A
+    (0x4E00, 0x9FFF),  # CJK unified ideographs
+)
+
+
+def _is_japanese(character: str) -> bool:
+    """True for kana/kanji — the characters that make text Japanese."""
+    code = ord(character)
+    return any(start <= code <= end for start, end in _JAPANESE_RANGES)
+
+
+def contains_japanese(text: str) -> bool:
+    """True when a narration is (partly) written in Japanese.
+
+    Unlike :func:`contains_cjk` this is a *language* decision, not a font
+    decision: punctuation such as "…" and curly quotes does not count.
+    """
+    return any(_is_japanese(ch) for ch in (text or ""))
+
+
 def _is_drawable(character: str) -> bool:
     """True when the drawn font can show this character.
 
@@ -521,8 +562,11 @@ def write_word_timings(path: str, words: Sequence[dict]) -> str:
 # ---------------------------------------------------------------------------
 # A character count alone is not enough - "W" is twice as wide as "i" - so the
 # wrap measures the text with the very font file libass will use (fontconfig
-# names it) and keeps a character cap as a second, cheap limit.
-AVG_CHAR_EM = 0.60
+# names it) and keeps a character cap as a second, cheap limit. When no font
+# file can be loaded at all, the fallback below guesses 0.72 em/char: DejaVu
+# Sans Bold averages ~0.65-0.70, so the guess errs on the wide side instead of
+# clipping a line that "fit" on paper (Hokkaido).
+AVG_CHAR_EM = 0.72
 MAX_FONT_CACHE = 8
 _FONT_FILES: Dict[str, str] = {}
 _FONTS: Dict[Tuple[str, int], object] = {}
@@ -540,6 +584,9 @@ def font_path_for(family: str) -> str:
     if family == JP_FONT_FAMILY and japanese_font_available():
         _FONT_FILES[family] = JP_FONT_FILE
         return JP_FONT_FILE
+    if family == DEFAULT_FONT and latin_font_available():
+        _FONT_FILES[family] = LATIN_FONT_FILE
+        return LATIN_FONT_FILE
     path = ""
     try:
         result = subprocess.run(
@@ -587,6 +634,7 @@ class LineLayout:
         max_chars: int,
         family: str = DEFAULT_FONT,
         gap_px: float = 0.0,
+        karaoke_growth: float = 0.0,
     ):
         self.size = int(size)
         self.max_px = int(max_px)
@@ -595,14 +643,35 @@ class LineLayout:
         # Extra room the render adds at every word gap (the hard space the
         # karaoke grows into), so a line is measured the way it is drawn.
         self.gap_px = float(gap_px)
+        # How much the karaoke highlight grows one Latin word, as a fraction
+        # of its own width (0.12 for the 112 % scale): the worst case is the
+        # longest word on the line, so that growth is measured too. Japanese
+        # lines are not charged for it (see rendered_width).
+        self.karaoke_growth = float(karaoke_growth)
 
     def width(self, text: str) -> float:
         return text_width(text, self.size, self.family)
 
     def rendered_width(self, text: str) -> float:
-        """The drawn width, including the extra room at each word gap."""
+        """The drawn width, including the extra room at each word gap.
+
+        The karaoke growth is a Latin-word reserve: the word being spoken
+        scales to 112 %, so the longest word on a Latin line needs its extra
+        12 % kept free or the line clips when it is highlighted (Hokkaido).
+        A Japanese line has no words to grow — it is one spaceless run, wrapped
+        character by character, and its highlight scales around the run's
+        centre inside the side margins — so the growth is not charged there:
+        charging it would break a Japanese line one character early and cut a
+        word in half for no drawn difference.
+        """
         gaps = max(len((text or "").split()) - 1, 0)
-        return self.width(text) + self.gap_px * gaps
+        width = self.width(text) + self.gap_px * gaps
+        if self.karaoke_growth:
+            words = (text or "").split()
+            if words and not contains_cjk(text):
+                longest = max(words, key=len)
+                width += self.width(longest) * self.karaoke_growth
+        return width
 
     def fits(self, text: str) -> bool:
         return len(text) <= self.max_chars and self.rendered_width(text) <= self.max_px
@@ -718,18 +787,20 @@ def layout_for_text(
     if contains_cjk(text) and jp_family and japanese_font_available():
         if layout.family != jp_family:
             return LineLayout(
-                layout.size, layout.max_px, layout.max_chars, jp_family, layout.gap_px
+                layout.size, layout.max_px, layout.max_chars, jp_family, layout.gap_px,
+                karaoke_growth=layout.karaoke_growth,
             )
     return layout
 
 
-def subtitle_layout(family: str = DEFAULT_FONT) -> LineLayout:
+def subtitle_layout(family: str = DEFAULT_FONT, size: int = SUB_FONT_SIZE) -> LineLayout:
     return LineLayout(
-        SUB_FONT_SIZE,
+        size,
         FRAME_WIDTH - 2 * SIDE_MARGIN,
         SUB_MAX_CHARS,
         family,
         gap_px=text_width(" ", WORD_GAP_FONT_SIZE, family),
+        karaoke_growth=(KARAOKE_SCALE - 100) / 100.0,
     )
 
 
@@ -1191,7 +1262,7 @@ def _style_line(
     )
 
 
-def build_style_block(font: str = DEFAULT_FONT) -> List[str]:
+def build_style_block(font: str = DEFAULT_FONT, telop_size: int = SUB_FONT_SIZE) -> List[str]:
     """The [V4+ Styles] section of the telop document."""
     return [
         "[V4+ Styles]",
@@ -1200,7 +1271,7 @@ def build_style_block(font: str = DEFAULT_FONT) -> List[str]:
         "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
         "MarginL, MarginR, MarginV, Encoding",
         _style_line(
-            "Telop", font, SUB_FONT_SIZE, WHITE_COLOUR,
+            "Telop", font, telop_size, WHITE_COLOUR,
             SUB_OUTLINE, SUB_SHADOW, 2, BOTTOM_SAFE,
         ),
         _style_line(
@@ -1403,15 +1474,20 @@ def build_telop_ass(
     width: int = FRAME_WIDTH,
     height: int = FRAME_HEIGHT,
     karaoke: bool = True,
+    font_size: Optional[int] = None,
 ) -> str:
     """The whole ASS document: hook, cards, karaoke words, title and CTA.
 
     ``karaoke=False`` leaves the word-by-word highlight out: a Japanese
     narration is captioned one sentence cue at a time, and highlighting the
     single cue would turn the whole line gold for its whole duration.
+
+    ``font_size`` shrinks (or grows) the caption face and its layout together:
+    the quality gate re-renders with a smaller face when a line still overflows
+    the frame after the real-font measurement.
     """
     family = font_name or DEFAULT_FONT
-    layout = layout or subtitle_layout(family)
+    layout = layout or subtitle_layout(family, size=font_size or SUB_FONT_SIZE)
     cards = plan_cards(words, layout, max_lines, marked)
     last_spoken = cards[-1]["spoken_end"] if cards else 0.0
     total = float(video_seconds or 0.0)
@@ -1487,7 +1563,7 @@ def build_telop_ass(
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
             *events,
             ""]
-    return "\n".join(header + build_style_block(family) + body)
+    return "\n".join(header + build_style_block(family, telop_size=font_size or SUB_FONT_SIZE) + body)
 
 
 def detect_font(candidates: Sequence[str] = FONT_CANDIDATES) -> str:
@@ -1545,8 +1621,15 @@ def split_japanese_sentences(text: str, max_chars: int = SUB_MAX_CHARS) -> List[
 
     Sentences end at 。！？; a sentence longer than ``max_chars`` is cut at a
     、 first and then by length, so no cue ever needs more than two lines.
+
+    This is a Japanese-only operation: the whitespace strip below would
+    destroy an English sentence (Hokkaido). Non-Japanese text is returned as
+    one cue with its spaces intact instead of being mangled.
     """
-    body = re.sub(r"\s+", "", str(text or ""))
+    text = str(text or "")
+    if text.strip() and not contains_japanese(text):
+        return [text.strip()]
+    body = re.sub(r"\s+", "", text)
     if not body:
         return []
     sentences: List[str] = []

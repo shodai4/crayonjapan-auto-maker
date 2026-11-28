@@ -26,6 +26,11 @@ import improvement
 import local_hub
 import pdca_state
 import telop
+
+try:
+    import quality_gate
+except Exception:  # noqa: BLE001 - a broken gate must not lose the render
+    quality_gate = None  # type: ignore[assignment]
 from ai_writer import (
     ASMR_STYLE_KEY,
     TRANSLATION_KEYS,
@@ -343,6 +348,8 @@ def write_telop(
     video_seconds: Optional[float] = None,
     marked: Sequence[str] = (),
     params: Optional[dict] = None,
+    font_size: Optional[int] = None,
+    karaoke: Optional[bool] = None,
 ) -> str:
     """Lay out the ASS telop for one Short and return its path.
 
@@ -353,6 +360,10 @@ def write_telop(
 
     ``params`` decides the language of the on-screen text and the closing
     question; without it the original English-only look is kept.
+
+    ``font_size`` / ``karaoke`` are the quality gate's repair knobs: a smaller
+    face when a line still overflows, and no word-by-word highlight when the
+    word timings cannot be trusted.
     """
     settings = config.get("telop") or {}
     if settings.get("enabled", True) is False:
@@ -407,7 +418,8 @@ def write_telop(
         video_seconds=video_seconds,
         font_name=font,
         marked=marked,
-        karaoke=language_mode != "ja",
+        karaoke=language_mode != "ja" if karaoke is None else karaoke,
+        font_size=font_size,
     )
     stats = telop.summarise(telop.plan_cards(words, marked=marked))
     print(
@@ -535,9 +547,15 @@ def _clean_base_name(name: str) -> str:
 
 
 def _clip_local_path(work_dir: str, index: int, ref: drive_sync.DriveFileRef) -> str:
-    """Predictable, collision-free name for one downloaded clip/scan."""
+    """Predictable, collision-free name for one downloaded clip/scan.
+
+    ASCII only: the work copy is handed to tools that cannot open a non-ASCII
+    path on Windows (OpenCV's ``imread``/``imwrite``), so a Japanese file name
+    such as ``木_009.jpg`` is flattened to ``_009.jpg`` here instead of
+    failing the scan later (Hokkaido).
+    """
     name = "".join(
-        ch if (ch.isalnum() or ch in "._-") else "_"
+        ch if (ch.isascii() and (ch.isalnum() or ch in "._-")) else "_"
         for ch in os.path.basename(str(ref.name or ""))
     )
     return os.path.join(work_dir, f"{index:02d}_{name or 'clip.mp4'}")
@@ -599,17 +617,51 @@ def _narrate(
     words = asyncio.run(
         synthesize_voice(spoken, audio_path, srt_path, voice=voice, rate=rate, words_path=words_path)
     )
-    if telop.contains_cjk(spoken):
+    if telop.contains_japanese(spoken):
         # Japanese boundaries arrive in sentence-sized chunks with timings that
         # do not add up (one 0.3 s span for a whole sentence), so the captions
         # are cut from the sentences themselves and spread over the measured
-        # voice: predictable, one line per beat, in step with the audio.
+        # voice: predictable, one line per beat, in step with the audio. This
+        # is a language decision, not a font one: "…" and curly quotes are not
+        # Japanese, so an English narration that ends in "…" keeps its real
+        # word timings (Hokkaido) instead of being spread as Japanese cues.
         cues = telop.split_japanese_sentences(spoken)
         words = telop.spread_cues(cues, probe_audio_seconds(audio_path))
         if words:
             telop.write_word_timings(words_path, words)
             print(f"      {len(words)} Japanese cue(s) spread over the voice")
     return words, marked
+
+
+def read_script_reference(path: str, log=print) -> str:
+    """The text of a script file in the project folder, or "" when unusable.
+
+    A script file is reference material for Gemini, never required: it is
+    read UTF-8 first with a cp932/shift_jis fallback (a Japanese script typed
+    on Windows), and an empty or unreadable file is skipped with a log line
+    instead of failing the run.
+    """
+    if not path or not os.path.isfile(path):
+        return ""
+    raw = None
+    for encoding in ("utf-8", "cp932", "shift_jis"):
+        try:
+            with open(path, "r", encoding=encoding) as handle:
+                raw = handle.read()
+            break
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+        except OSError as exc:
+            log(f"      script file unreadable ({exc}); continuing without it")
+            return ""
+    if raw is None:
+        log(f"      script file unreadable (unknown encoding); continuing without it")
+        return ""
+    text = raw.strip()
+    if not text:
+        log("      script file is empty; continuing without it")
+        return ""
+    return text
 
 
 def _script_for(
@@ -619,6 +671,7 @@ def _script_for(
     reference_scan: bool,
     params: dict,
     motif: str = "",
+    script_reference: str = "",
 ) -> dict:
     """The script for this Short, with the offline template as the floor.
 
@@ -631,7 +684,7 @@ def _script_for(
     try:
         return generate_making_script(
             frames, style_key, config, reference_scan=reference_scan, params=params,
-            motif=motif,
+            motif=motif, script_reference=script_reference,
         )
     except Exception as exc:  # noqa: BLE001 - the Short must still be made
         print(
@@ -655,6 +708,8 @@ def _publish_bundle(
     reference_scan: bool = False,
     finale: Optional[dict] = None,
     params: Optional[dict] = None,
+    script_reference: str = "",
+    scan_expected: bool = False,
 ) -> dict:
     """Script, voice, subtitles, upload pack and (optionally) the upload.
 
@@ -664,6 +719,13 @@ def _publish_bundle(
 
     ``params`` is this run's parameter set (language, voice mode, closing
     question...); it defaults to the active set or config.yaml's defaults.
+
+    ``script_reference`` is the text of a script file from the project folder:
+    reference material for Gemini, never the narration itself.
+
+    ``scan_expected`` says a scan was in the project folder: when the render
+    then shows no scan, the quality gate holds it instead of uploading a
+    Short whose ending is the wrong picture.
     """
     params = dict(params or improvement.active_params(config))
     language_mode = str(params.get("language_mode") or "en")
@@ -685,7 +747,8 @@ def _publish_bundle(
         # so Gemini sees it first, next to the time-lapse keyframes.
         frames = [artwork_path] + frames
     script_data = _script_for(
-        frames, style_key, config, reference_scan, params, motif=base_name
+        frames, style_key, config, reference_scan, params, motif=base_name,
+        script_reference=script_reference,
     )
     if str(script_data.get("script_source")) == ai_writer.SCRIPT_SOURCE_TEMPLATE:
         print(
@@ -746,6 +809,85 @@ def _publish_bundle(
         ass_path=telop_path,
         original_volume=original_volume,
     )
+
+    # [5.5/6] The pre-upload quality gate: a render that fails a check is
+    # fixed and re-rendered when a fix exists, and held — never uploaded —
+    # when it cannot be fixed. A --no-upload render is only reported, never
+    # held: its package is for a human to look at. The gate itself never
+    # crashes the run: a missing gate or a disabled one just logs and moves on.
+    gate_settings = config.get("quality_gate") or {}
+    if quality_gate is not None and gate_settings.get("enabled", True):
+        print("[5.5/6] Running the pre-upload quality gate...")
+        try:
+            flash_seconds = float(params.get("hook_flash_seconds") or 0.4)
+        except (TypeError, ValueError):
+            flash_seconds = 0.4
+        try:
+            zoom_seconds = float(
+                (finale_plan or {}).get("zoom_outro_seconds") or ZOOM_OUTRO_SECONDS
+            )
+        except (TypeError, ValueError):
+            zoom_seconds = float(ZOOM_OUTRO_SECONDS)
+        gate_font_size: Optional[int] = None
+        gate_karaoke: Optional[bool] = None
+        repairs = 0
+        while True:
+            gate_ctx = quality_gate.GateContext(
+                video_path=final_video,
+                ass_path=telop_path,
+                audio_path=audio_path,
+                words_path=words_path,
+                artwork_path=artwork_path,
+                reference_scan=reference_scan,
+                scan_expected=scan_expected,
+                flash_seconds=flash_seconds,
+                zoom_seconds=zoom_seconds,
+                video_seconds=video_seconds,
+                font_size=gate_font_size,
+            )
+            gate_result = quality_gate.run_gate(gate_ctx)
+            if gate_result.passed:
+                print("      [gate] passed")
+                break
+            repair = gate_result.next_repair(gate_font_size)
+            if repair is None or repairs >= quality_gate.MAX_REPAIRS:
+                held = "; ".join(
+                    f"{failure.name}: {failure.message}"
+                    for failure in gate_result.failures
+                )
+                print(f"      [gate] HOLD: {held}")
+                if upload:
+                    raise quality_gate.QualityHold(
+                        f"quality gate held {base_name}: {held}"
+                    )
+                print("      [gate] --no-upload: keeping the package for a human to look at")
+                break
+            action, detail = repair
+            repairs += 1
+            print(f"      [gate] repair {repairs}: {action} {detail}")
+            if action == "shrink_font":
+                gate_font_size = int(detail["font_size"])
+            elif action == "disable_karaoke":
+                gate_karaoke = False
+            telop_path = write_telop(
+                base_name=base_name,
+                output_dir=output_dir,
+                script_data=script_data,
+                config=config,
+                video_seconds=video_seconds,
+                marked=marked_words,
+                params=params,
+                font_size=gate_font_size,
+                karaoke=gate_karaoke,
+            )
+            mux_audio_and_subtitles(
+                vertical, audio_path, srt_path, final_video,
+                keep_original_audio=keep_audio,
+                ass_path=telop_path,
+                original_volume=original_volume,
+            )
+    elif quality_gate is None:
+        print("[5.5/6] Quality gate unavailable; continuing without it.")
 
     print("[6/6] Writing the metadata bundle...")
     missing_ja = [key for key in TRANSLATION_KEYS if not script_data.get(key)]
@@ -901,7 +1043,7 @@ def process_project_bundle(
     keep_local_raw: bool = False,
     runner=run_command,
 ) -> dict:
-    """Render a ``GO_`` project folder: several clips + an optional scan.
+    """Render a ``GO_`` project folder: the longest clip + an optional scan.
 
     Disk-safe by design: each clip is downloaded, immediately rendered into its
     own short 1080x1920 segment, and deleted again, so a 3-6 GB hour-long
@@ -983,6 +1125,15 @@ def process_project_bundle(
         finally:
             if not keep_local_raw and os.path.exists(local_scan):
                 os.remove(local_scan)
+
+    # A script file in the folder (台本/script .txt/.md) is reference material
+    # for Gemini, never required: it is read where it lies and an unreadable
+    # file is skipped, so a bad script file never costs the render.
+    script_reference = ""
+    script_ref = getattr(source, "script", None)
+    if script_ref is not None:
+        print(f"      script reference: {script_ref.name}")
+        script_reference = read_script_reference(script_ref.id)
 
     hook_paths: List[str] = []
     body_paths: List[str] = []
@@ -1111,6 +1262,8 @@ def process_project_bundle(
         reference_scan=reference_scan,
         finale={"base_video": base_video, "target_total": target_total, "runner": runner},
         params=params,
+        script_reference=script_reference,
+        scan_expected=bool(source.images),
     )
     if not keep_local_raw and os.path.exists(base_video):
         os.remove(base_video)  # only the final, zoom-finished Short is kept

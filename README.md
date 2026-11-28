@@ -238,11 +238,18 @@ Copy each folder ID from its URL (`https://drive.google.com/drive/folders/<ID>`)
 
 Put all the files of one artwork in a subfolder of `01_RAW_VIDEO`:
 
-- **raw drawing clips** – `.mp4` / `.mov` / `.avi`, any number, any length. They are sorted
-  naturally (`part2.mp4` before `part10.mp4`), and a clip named `finish`, `final`, `complete`,
-  `end` or `完成` is always put last so the finish-preview hook comes from it.
+- **raw drawing clips** – `.mp4` / `.mov` / `.avi`, any number, any length. Only the
+  **longest clip by duration** (measured with ffprobe, never file size) is rendered:
+  a Short is cut from a single drawing session, so extra clips in the folder are
+  not extra footage. When no duration can be read at all, the first clip in
+  folder order is used so the run still has something to render.
 - **scanned artwork** – `.jpg` / `.png` of the finished drawing. The first one is used as the
   artwork JPEG and as Gemini's reference image.
+- **script file** – a `.txt` / `.md` note in the folder (a file named `台本` or `script`
+  wins, otherwise the first one in natural order). Its text is passed to Gemini as
+  reference material for the narration — the elements and ideas, never read out
+  verbatim — and it may be written in Japanese while the narration stays English.
+  A missing or unreadable script file is skipped; it never fails the run.
 
 `GO_` is the signal: **while the folder has any other name it is ignored**, so you can upload
 for an hour and rename the folder (or just type `GO_` in front of its name) when it is complete.
@@ -299,6 +306,44 @@ to it - every waiting item is rendered. Without `--no-upload` the Short is uploa
 `youtube.default_privacy` from `config.yaml`, which is `public`: a run that passes the gate
 publishes by itself, and `--ignore-schedule` is the only way to post inside the 48 h window.
 
+## Pre-upload quality gate
+
+Between the final mux and the YouTube upload, `quality_gate.py` checks the
+finished render. A render that fails a check is fixed and re-rendered when a
+fix exists (at most two repairs), and held — never uploaded — when it cannot
+be fixed: the run logs `[gate] HOLD: ...`, the item stays in `01_RAW_VIDEO`
+for the next slot, and nothing is archived. A `--no-upload` render is only
+reported, never held. `quality_gate.enabled: false` in `config.yaml` switches
+the gate off; a gate that itself cannot run logs a warning and lets the
+render through, so the gate can never lose a posting slot.
+
+| check | what it looks for | on failure |
+| --- | --- | --- |
+| structure | 1080x1920, H.264 + AAC, audio present, 10–60 s (vendored AIVideoQualityGate) | hold |
+| black / freeze | black frames anywhere; frozen frames outside the flash and the closing zoom (vendored ffmpeg filters) | re-mux once, then hold |
+| silence | 2 s or more of total silence (voice and drawing sound both gone) | re-mux once, then hold |
+| captions | every ASS line fits the frame, measured with the real bundled font including the 12 % karaoke growth; policy warnings for over 42 chars/line, over 20 chars/sec, overlaps (pysubs2 + caption-qa limits) | smaller caption face (72 → 60 → 52 px), then hold |
+| still | the scan the folder held is the picture the video ends on: the render's own record first, then a frame spot-check of the closing zoom | hold (a re-render cannot fix a scan that failed to read) |
+| sync | each timed word sits on audible voice in its own window (RMS energy; estimated words are never judged) | karaoke highlight off, then hold |
+
+Adopted, not reinvented: `AIVideoQualityGate` (MIT) is vendored under
+`quality_gate/vendor/aivqg/` as the structure + filter skeleton,
+`pysubs2` parses the ASS (a small regex fallback covers a PC where it is not
+installed yet), and the `caption-qa` limits are the caption policy layer.
+Rendered-width overflow, the still-image spot-check and the sync check have
+no existing tool on GitHub, so they are thin custom glue in
+`quality_gate/_gate.py` (about 200–400 lines). `faster-whisper` word
+timestamps are the optional upgrade for the sync check, not the first version.
+
+Two renders the gate exists because of: the Hokkaido Short, whose narration
+ended in "…" and was captioned as if it were Japanese (spaces stripped,
+16-character chunks, whole lines gold, clipped at both edges), and whose scan
+`木_009.jpg` could not be opened by OpenCV on a Japanese file name, so the
+video silently ended on the last clip frame instead of the finished postcard.
+Both root causes are fixed in this change (`telop.contains_japanese`,
+`cv2.imdecode` + ASCII work-copy names); the gate is there to catch the next
+one the same way.
+
 ## Hand-off mode: Apps Script + GitHub Actions
 
 No always-on PC. `gas/Code_drive_watch.gs` is pasted into the Apps Script project that already
@@ -352,12 +397,12 @@ C:\CrayonJapan\                  <- local.base_dir / CRAYONJAPAN_HOME / --local-
 ```
 
 The rules are the Drive hub's rules, unchanged: only a `GO_` folder (or a loose video) is
-picked up, clips sort naturally with `finish` / `final` / `完成` last, the run publishes at
-most one artwork and only when the newest upload on the channel is at least
-`min_interval_hours` old, the package is named `{base_name}_{YYYYMMDD_HHMM}`, and an item is
-marked done only after its package exists *and* the source has moved to `03_ARCHIVE`.
-`local_hub.py` reuses `drive_sync.py`'s naming and ordering functions, so the two hubs cannot
-drift apart.
+picked up, the run publishes at most one artwork and only when the newest upload on the
+channel is at least `min_interval_hours` old, the package is named `{base_name}_{YYYYMMDD_HHMM}`,
+and an item is marked done only after its package exists *and* the source has moved to
+`03_ARCHIVE`. One `GO_` folder renders its longest clip plus its scan (and its script file,
+when there is one). `local_hub.py` reuses `drive_sync.py`'s naming and ordering functions, so
+the two hubs cannot drift apart.
 
 | command | what it does |
 | --- | --- |
@@ -374,6 +419,7 @@ Windows entry points:
 | --- | --- |
 | `setup_local.bat` | venv, `pip install -r requirements.txt`, `.env` from `.env.example`, folder layout, `--doctor` |
 | `run_local.bat` | one slot (`--local-once`) with every argument passed through (`--dry-run`, `--auth`, `--no-upload`, `--local-watch`), logging to `<base>\logs\run_local.log` |
+| `run_one_click.bat` | double-click it in Explorer: `git pull origin main`, then one slot (`run_local.bat --local-once`), then it waits so the result can be read. A pull that fails (no network, a conflict) only warns and the run continues with the code on this PC. A desktop shortcut is right-click → Send to → Desktop |
 | `scripts/register_local_task.bat 22:00` | Task Scheduler entry, daily; `/delete` removes it |
 
 A clip is not copied into `_WORK`: it is hard-linked (NTFS), so an hour-long recording costs
@@ -476,7 +522,13 @@ sync orchestration
 (GO_ folder discovery, natural sorting, prefix stripping, download / upload / archive / state,
 the 02_READY_TO_POST subfolder, mocked Drive client), the Windows local hub (folder resolution,
 layout, queue, natural order, hard-link hand-off, publish, archive, state, cap, dry run),
-`--doctor` and project file invariants. They need `pyyaml` and `opencv-python`
+`--doctor` and project file invariants. The gate has its own suite
+(`tests/test_quality_gate.py`): caption width measured with the real bundled
+font, the still spot-check on synthetic frames, the RMS sync check on
+synthetic audio, the vendored structure/filter checks, and the repair ladder.
+The longest-clip selection, the script-file reference and the one-click batch
+file are covered in `tests/test_local_hub.py`, `tests/test_drive_sync.py`,
+`tests/test_ai_writer.py` and `tests/test_local_scripts.py`. They need `pyyaml` and `opencv-python`
 only – no FFmpeg run, API key or network access (one audio-mux path needs `ffmpeg` on the
 PATH, which the workflow installs).
 
@@ -527,12 +579,14 @@ metadata_writer.py       upload pack (.txt) + art metadata (.json), incl. the ov
 drive_sync.py            Google Drive hub: list / download / upload / archive / state files
 setup_local.bat          one-time Windows local setup (venv, packages, .env, folders, doctor)
 run_local.bat            one local slot, logging to <base>\logs\run_local.log
+run_one_click.bat        double-click it: git pull, then one local slot, then wait
+quality_gate/            pre-upload quality gate (vendored AIVideoQualityGate + project checks)
 scripts/register_local_task.bat  Task Scheduler entry for the daily local slot
 scripts/verify_drive_access.py   CI pre-flight check for the Drive credential
 scripts/render_preview.py        local sample render for the visual check (no Gemini, no upload)
 scripts/verify_local_mode.py     end-to-end check of the local hub (real FFmpeg, no key)
 docs/SETUP_WINDOWS_LOCAL.md      Japanese walk-through of the Windows local mode
-assets/fonts/            bundled Noto Sans CJK JP (JIS X 0208 subset) + its OFL licence
+assets/fonts/            bundled Noto Sans CJK JP (JIS X 0208 subset) + its OFL licence, DejaVu Sans Bold + its licence
 .github/workflows/auto-edit.yml  Actions job: dispatch → render → Drive
 .github/workflows/tests.yml      unit tests on every push and pull request
 gas/Code_drive_watch.gs  Apps Script half: 1-minute folder watch → repository_dispatch

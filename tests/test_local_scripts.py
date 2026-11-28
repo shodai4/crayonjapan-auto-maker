@@ -6,7 +6,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-BATCH_FILES = ("setup_local.bat", "run_local.bat", os.path.join("scripts", "register_local_task.bat"))
+BATCH_FILES = ("setup_local.bat", "run_local.bat", "run_one_click.bat", os.path.join("scripts", "register_local_task.bat"))
 DOC = os.path.join("docs", "SETUP_WINDOWS_LOCAL.md")
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -70,6 +70,23 @@ class BatchFileTests(unittest.TestCase):
 
     def test_run_local_logs_into_the_base_folder(self):
         self.assertIn("local_hub.load_local_folders().logs", read("run_local.bat"))
+
+    def test_one_click_pulls_then_runs_and_waits(self):
+        text = read("run_one_click.bat")
+        for needle in (
+            "git pull origin main",
+            "call run_local.bat --local-once",
+            "pause",
+        ):
+            self.assertIn(needle, text)
+
+    def test_one_click_survives_a_failed_pull(self):
+        text = read("run_one_click.bat")
+        # A pull that fails (no network, a conflict) warns and carries on
+        # with the code on this PC instead of stopping the run.
+        self.assertIn("[WARN] git pull failed", text)
+        self.assertIn("continuing with the code on this PC", text)
+        self.assertIn("if errorlevel 1", text)
 
     def test_the_task_registration_is_daily_and_removable(self):
         text = read(os.path.join("scripts", "register_local_task.bat"))

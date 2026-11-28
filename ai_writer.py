@@ -172,7 +172,7 @@ def _narration_range(style_key: str, params=None) -> tuple:
     return low, high
 
 
-def build_script_prompt(style_key: str, config: dict, reference_scan: bool = False, params=None, motif: str = "") -> str:
+def build_script_prompt(style_key: str, config: dict, reference_scan: bool = False, params=None, motif: str = "", script_reference: str = "") -> str:
     """The Gemini prompt for one Short; kept pure so it can be unit tested.
 
     ``motif`` is the English name of what is being drawn (see
@@ -180,6 +180,9 @@ def build_script_prompt(style_key: str, config: dict, reference_scan: bool = Fal
     use exactly that name in the title, the first spoken line and the hook, so
     the viewer hears the topic in the first seconds instead of guessing it
     from the keyframes.
+
+    ``script_reference`` is the text of a script file from the project folder:
+    reference material for the narration, never the narration itself.
     """
     styles_cfg = config["evolution"]["styles"]
     style_desc = styles_cfg[style_key]["description"]
@@ -212,6 +215,16 @@ def build_script_prompt(style_key: str, config: dict, reference_scan: bool = Fal
         artist_block = (
             "\nArtist context (background for the voice; use only what fits the footage, "
             "and never invent a fact that is not here or visible in the frames):\n" + lines + "\n"
+        )
+    script_block = ""
+    reference = str(script_reference or "").strip()
+    if reference:
+        script_block = (
+            "\nScript reference (a note the artist left in the project folder; "
+            "it may be in Japanese): use its elements and ideas as reference for "
+            "the narration, and write the English narration from them. Do not "
+            "read it out verbatim, and never invent a fact that is not here or "
+            "visible in the frames:\n" + reference + "\n"
         )
     try:
         total_seconds = int(round(float(config["video"].get("target_duration_sec", 45))))
@@ -248,6 +261,7 @@ Context:
 - Shop URL: {shop_url}{motif_line}
 - Selected Narrative Style ({style_key}): {style_desc}
 {artist_block}
+{script_block}
 The finished Short is about {total_seconds} seconds long. Plan the narration on this
 timeline:
 {timeline}
@@ -960,6 +974,7 @@ def generate_making_script(
     reference_scan: bool = False,
     params=None,
     motif: str = "",
+    script_reference: str = "",
 ) -> dict:
     """Send the keyframes to Gemini and return the parsed script dict.
 
@@ -979,7 +994,8 @@ def generate_making_script(
         names=((config or {}).get("brand") or {}).get("motif_names"),
     )
     prompt = build_script_prompt(
-        style_key, config, reference_scan=reference_scan, params=params, motif=motif_en
+        style_key, config, reference_scan=reference_scan, params=params, motif=motif_en,
+        script_reference=script_reference,
     )
 
     contents: List[object] = [prompt]

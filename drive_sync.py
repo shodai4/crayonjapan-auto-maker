@@ -55,6 +55,11 @@ ACCESS_TOKEN_ENV = "GDRIVE_ACCESS_TOKEN"
 
 RAW_EXTENSIONS = (".mp4", ".mov", ".avi")
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+# A script file in the project folder (reference material for Gemini, never
+# the narration itself). Plain text or Markdown, read where it lies.
+SCRIPT_EXTENSIONS = (".txt", ".md")
+# A script file whose name says what it is wins over any other text file.
+SCRIPT_NAME_HINT = re.compile(r"(台本|script)", re.IGNORECASE)
 MIME_BY_EXTENSION = {
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
@@ -140,6 +145,7 @@ class RawItem:
     modified_time: Optional[str] = None
     videos: List[DriveFileRef] = field(default_factory=list)
     images: List[DriveFileRef] = field(default_factory=list)
+    script: Optional[DriveFileRef] = None
 
     @property
     def is_project(self) -> bool:
@@ -158,6 +164,7 @@ class ProjectSource:
     videos: List[DriveFileRef]
     images: List[DriveFileRef]
     fetch: Callable[[str, str], str]
+    script: Optional[DriveFileRef] = None
 
     @property
     def is_project(self) -> bool:
@@ -189,6 +196,27 @@ def is_raw_video_name(name: str) -> bool:
 
 def is_raw_image_name(name: str) -> bool:
     return str(name or "").lower().endswith(IMAGE_EXTENSIONS)
+
+
+def is_script_name(name: str) -> bool:
+    return str(name or "").lower().endswith(SCRIPT_EXTENSIONS)
+
+
+def select_script_file(files: Sequence[dict]) -> Optional[dict]:
+    """The one script file of a project folder, or None.
+
+    A file whose name says 台本/script wins; otherwise the first .txt/.md
+    file in natural order. Only the name is considered here — reading is the
+    caller's job, and a file that cannot be read is skipped there, never here.
+    """
+    candidates = [info for info in files if is_script_name(str(info.get("name", "")))]
+    if not candidates:
+        return None
+    ordered = sort_naturally(candidates)
+    for info in ordered:
+        if SCRIPT_NAME_HINT.search(str(info.get("name", ""))):
+            return info
+    return ordered[0]
 
 
 def is_go_folder_name(name: str) -> bool:
