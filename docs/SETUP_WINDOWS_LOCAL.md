@@ -172,6 +172,7 @@ AI に書かせたいときだけ、`.env` に `GEMINI_API_KEY=...` を入れて
 | `[FAIL] FFmpeg filters missing: ass` | libass の無い軽量ビルド。Gyan.FFmpeg（full）を入れてください |
 | `[FAIL] OAuth client` | `client_secret.json` が無い／名前が違う。3-2 をやり直す |
 | 投稿で `invalid_grant` / `401` | `token.json` が失効（パスワード変更・長期間未使用など）。`run_local.bat --auth` で入り直す |
+| `[verify] Drive access failed: ... invalid_grant` | ドライブ用の `drive_token.json` が失効しています（OAuth 同意画面が「テスト」のままだと7日で切れます）。`.venv\Scripts\python.exe scripts\auth_drive.py` で作り直す（10-1） |
 | `403 quotaExceeded`（YouTube） | その日の API 上限。翌日（太平洋時間の日付が変わるころ）に自動で回復します |
 | `[schedule] ... 48h ... nothing is rendered` | 正常です。前回投稿から48時間たっていません。`--dry-run` で残り時間を確認できます |
 | 何も起きない／`nothing is waiting` | フォルダ名に `GO_` が付いているか、動画が入っているか、`--local-base` の場所が合っているかを確認 |
@@ -188,6 +189,19 @@ AI に書かせたいときだけ、`.env` に `GEMINI_API_KEY=...` を入れて
 - ローカルモードとドライブモードは**どちらか一方だけ**を使ってください。両方を同じチャンネルに向けると、48時間ゲートを別々に判定して 2 本続けて投稿する可能性があります
 - ドライブ基準をやめる場合は、GitHub Actions の `schedule` を止める（`.github/workflows/auto-edit.yml` の cron を消す）か、Apps Script のトリガーを削除してください
 
+### 10-1. ドライブ用トークン（`drive_token.json`）の作り直し
+
+ドライブモードと CI 投稿では、YouTube 用の `token.json` とは別に、ドライブ用の `drive_token.json` を使います。失効したときは、リポジトリのフォルダ（`client_secret.json` と `.venv` がある場所）で次を実行します。
+
+```
+git pull
+.venv\Scripts\python.exe scripts\auth_drive.py
+```
+
+ブラウザが開くので、**チャンネルの持ち主のアカウント**で「許可」を押します（「確認されていないアプリです」と出たら「詳細」→「移動」）。`drive_token.json` が新しくなり、そのまま `01_RAW_VIDEO` の件数まで確認します。`Drive OK: 0 item(s) waiting in 01_RAW_VIDEO` のように出れば成功です。
+
+CI 用の GitHub Secrets を更新するときは、`drive_token.json` の中身を丸ごと `GDRIVE_TOKEN_JSON` に、`token.json` の中身を丸ごと `YOUTUBE_TOKEN_JSON` に入れます。2つは同じ OAuth クライアントなので、**必ずセットで**入れ替えてください。
+
 ---
 
 ## 11. 中身の話（開発者向け）
@@ -201,6 +215,7 @@ AI に書かせたいときだけ、`.env` に `GEMINI_API_KEY=...` を入れて
 | `tests/test_local_hub.py` / `tests/test_doctor.py` / `tests/test_local_mode.py` | ローカルモードの自動テスト |
 | `tests/test_offline_script.py` | Gemini 無しの台本（テンプレート）のテスト |
 | `scripts/verify_local_mode.py` | FFmpeg だけで最後まで通す検証（鍵もネットも不要） |
+| `scripts/auth_drive.py` | ドライブ用トークン（`drive_token.json`）の作り直しと疎通確認（ブラウザ1回・トークンは画面に出しません） |
 
 クリップは `_WORK` に**ハードリンク**で渡されます（同じディスクならコピーしない＝容量も時間もかからない）。リンクできない場所（別ドライブ・FAT32）では自動でコピーに切り替わります。どちらでも元ファイルは消えません。
 
@@ -208,6 +223,6 @@ AI に書かせたいときだけ、`.env` に `GEMINI_API_KEY=...` を入れて
 
 ## 12. 安全のための約束
 
-- `.env` / `client_secret.json` / `token.json` / `local_state.json` は `.gitignore` 済み。**GitHub に上げない**
+- `.env` / `client_secret.json` / `token.json` / `drive_token.json` / `local_state.json` は `.gitignore` 済み。**GitHub に上げない**
 - リポジトリは Public です。フォルダ ID・メールアドレス・トークンはコードや README に書かない（今までと同じ方針）
 - 投稿は「48時間あき・1本だけ」。`--ignore-schedule` は確認用で、通常運用では使いません
