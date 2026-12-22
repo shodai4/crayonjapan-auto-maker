@@ -21,8 +21,8 @@ brand:
     - "Each Short carries exactly one true detail from my own life - why I picked this motif, or one memory attached to it. I keep adding these stories here as I remember them."
 
 video:
-  target_duration_sec: 28
-  hook_duration_sec: 2.4
+  target_duration_sec: 34
+  hook_duration_sec: 2.8
   aspect_ratio: "9:16"
   width: 1080
   height: 1920
@@ -58,41 +58,45 @@ improvement:
     max_rows: 8
     refresh_hours: 6
   defaults:
-    # 20-30 s: the length the brief asks for, and the one the data supports.
-    target_duration_sec: 28
-    # finished artwork flash -> the last seconds -> the blank page
+    # Global ASMR Shorts: a little longer than the old 28 s cut, with an
+    # earlier, longer flash of the finished piece to stop the swipe.
+    target_duration_sec: 34
+    # finished artwork flash (1.3 s) -> the last seconds -> the blank page
     hook_style: "finish_flash_to_blank"
-    hook_duration_sec: 2.4
-    hook_flash_seconds: 0.4
+    hook_duration_sec: 2.8
+    hook_flash_seconds: 1.3
     # the paper-and-pastel sound is the strongest reason to stay
     hook_audio_boost_db: 6
-    finish_hold_seconds: 2.5
-    # The drawing sound is the content, so it sits clearly audible under the
-    # voice (1.0); ASMR keeps its louder bed (0.55 floor in main.py).
-    drawing_audio_volume: 0.5
-    # the voice fills ~62% of the Short; the rest is drawing sound
-    narration_ratio: 0.62
+    finish_hold_seconds: 3.0
+    # ASMR-led: no voiceover, the real pastel-on-paper sound carries the
+    # Short at full volume (0.0 means silence, 1.0 is unattenuated).
+    drawing_audio_volume: 1.0
+    # 0 = narration off; the script text is kept only as the written story
+    # for the description and the Japanese check copy.
+    narration_ratio: 0.0
     tempo: 1.0
-    # Japanese on screen with the English line under it (89% of viewers: Japan)
-    language_mode: "bilingual"
-    tts_mode: "short"
-    cta_text: "Follow for more oil pastel art!"
-    cta_text_ja: "フォローしてね！"
-    cta_question_en: "Sweet or salty — what should I draw next?"
-    cta_question_ja: "甘いものと塩っぱいもの、次はどっちを描こう？"
+    # English only for the overseas audience: one simple line, never bilingual.
+    language_mode: "en"
+    tts_mode: "none"
+    # A shop-first closing line (link in bio); the chatty comment question is
+    # left out by default so the ending carries one clear message.
+    cta_text: "Original oil pastel art — link in bio"
+    cta_text_ja: "オリジナル原画はプロフィールのリンクから"
+    cta_question_en: ""
+    cta_question_ja: ""
 
 evolution:
   exploration_rate: 0.25
   styles:
     style_A_material:
-      weight: 0.34
-      description: "Focus on Sakura Cray-Pas Specialist texture, rich pigment, and color layering techniques. One motif only; name it in the first line and hold the reveal until the end."
+      weight: 0.2
+      description: "Focus on Sakura Cray-Pas Specialist texture, rich pigment, and color layering techniques. The script is a written story for the description only (no voiceover). One motif only; name it in the on-screen hook and hold the reveal until the end."
     style_B_story:
-      weight: 0.33
-      description: "Warm storytelling about happy everyday moments and why this daily motif was chosen: one concrete personal detail - a memory, a place, a person - told once, in specific words."
+      weight: 0.2
+      description: "Warm storytelling about happy everyday moments and why this daily motif was chosen, written for the description only (no voiceover): one concrete personal detail - a memory, a place, a person - told once, in specific words."
     style_C_asmr:
-      weight: 0.33
-      description: "Minimal narration, letting the satisfying oil pastel strokes and rhythm lead the video. One motif only; name it in the first line."
+      weight: 0.6
+      description: "ASMR-led: no narration, the real pastel-on-paper sound and the strokes carry the video. One motif only; name it in the on-screen hook (max 7 words) and hold the reveal until the end."
 
 youtube:
   default_privacy: "public"
@@ -142,6 +146,6 @@ telop:
   # Shown small at the top of every Short, in front of the artwork title.
   series_label: "CrayonJapan"
   # Closing line, over the silent zoom onto the finished artwork.
-  cta_text: "Follow for more oil pastel art!"
+  cta_text: "Original oil pastel art — link in bio"
   # Empty = auto-detect (DejaVu Sans on the runner, Liberation Sans locally).
   font: ""

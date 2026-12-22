@@ -86,11 +86,16 @@ class DefaultsTests(unittest.TestCase):
         params = improvement.validate_params()
         self.assertEqual(params["hook_style"], "finish_flash_to_blank")
         self.assertEqual(params["language_mode"], "en")
-        self.assertEqual(params["tts_mode"], "short")
-        self.assertTrue(20 <= float(params["target_duration_sec"]) <= 32)
-        self.assertIn("次は何を描いてほしい", str(params["cta_question_ja"]))
-        self.assertIn("What should I draw next", str(params["cta_question_en"]))
-        self.assertGreater(float(params["drawing_audio_volume"]), 0)
+        self.assertEqual(params["tts_mode"], "none")
+        self.assertAlmostEqual(float(params["target_duration_sec"]), 34.0)
+        self.assertAlmostEqual(float(params["hook_duration_sec"]), 2.8)
+        self.assertAlmostEqual(float(params["hook_flash_seconds"]), 1.3)
+        self.assertAlmostEqual(float(params["finish_hold_seconds"]), 3.0)
+        self.assertAlmostEqual(float(params["drawing_audio_volume"]), 1.0)
+        self.assertAlmostEqual(float(params["narration_ratio"]), 0.0)
+        self.assertIn("link in bio", str(params["cta_text"]))
+        self.assertEqual(params["cta_question_en"], "")
+        self.assertEqual(params["cta_question_ja"], "")
 
     def test_config_defaults_win_over_the_module_defaults(self):
         params = improvement.config_params(CONFIG)
@@ -104,11 +109,33 @@ class DefaultsTests(unittest.TestCase):
 
     def test_numbers_are_clamped_not_rejected(self):
         params = improvement.validate_params(
-            {"target_duration_sec": 90, "hook_duration_sec": -4, "tempo": 9}
+            {"target_duration_sec": 90, "hook_duration_sec": -4, "tempo": 9,
+             "narration_ratio": -1, "hook_flash_seconds": 9}
         )
-        self.assertEqual(params["target_duration_sec"], 32.0)
+        self.assertEqual(params["target_duration_sec"], 45.0)
         self.assertEqual(params["hook_duration_sec"], 1.2)
         self.assertEqual(params["tempo"], 2.0)
+        self.assertEqual(params["narration_ratio"], 0.0)
+        self.assertEqual(params["hook_flash_seconds"], 1.8)
+
+    def test_zero_narration_and_a_long_flash_are_inside_the_range(self):
+        params = improvement.validate_params(
+            {"narration_ratio": 0.0, "hook_flash_seconds": 1.3, "target_duration_sec": 40}
+        )
+        self.assertEqual(params["narration_ratio"], 0.0)
+        self.assertEqual(params["hook_flash_seconds"], 1.3)
+        self.assertEqual(params["target_duration_sec"], 40.0)
+
+    def test_the_voice_off_budget_is_a_short_written_story(self):
+        low, high = improvement.narration_word_budget(
+            {"target_duration_sec": 34, "narration_ratio": 0.0}
+        )
+        self.assertEqual(low, improvement.WRITTEN_NARRATION_MIN_WORDS)
+        self.assertEqual(high, improvement.WRITTEN_NARRATION_MAX_WORDS)
+        self.assertEqual(
+            improvement.narrated_seconds({"target_duration_sec": 34, "narration_ratio": 0.0}),
+            0.0,
+        )
 
     def test_choices_fall_back_to_the_base_value(self):
         base = improvement.validate_params({"hook_style": "text_only", "language_mode": "en"})
@@ -122,8 +149,8 @@ class DefaultsTests(unittest.TestCase):
         params = improvement.validate_params(
             {"target_duration_sec": "long", "drawing_audio_volume": None, "cta_text": ""}
         )
-        self.assertEqual(params["target_duration_sec"], 28.0)
-        self.assertEqual(params["drawing_audio_volume"], 0.5)
+        self.assertEqual(params["target_duration_sec"], 34.0)
+        self.assertEqual(params["drawing_audio_volume"], 1.0)
         self.assertEqual(params["cta_text"], improvement.DEFAULT_PARAMS["cta_text"])
 
     def test_unknown_keys_are_dropped(self):
@@ -141,7 +168,7 @@ class DefaultsTests(unittest.TestCase):
 
     def test_describe_names_the_choices(self):
         line = improvement.describe_params(improvement.validate_params())
-        for needle in ("hook=finish_flash_to_blank", "lang=en", "voice=short"):
+        for needle in ("hook=finish_flash_to_blank", "lang=en", "voice=none"):
             self.assertIn(needle, line)
 
 
@@ -229,7 +256,7 @@ class ReviewTests(unittest.TestCase):
         answer = json.dumps({"next_params": {"target_duration_sec": 70, "tempo": 0.1}})
         params, review = self._decide([answer])
         self.assertEqual(review["status"], "gemini")
-        self.assertEqual(params["target_duration_sec"], 32.0)
+        self.assertEqual(params["target_duration_sec"], 45.0)
         self.assertEqual(params["tempo"], 0.8)
 
     def test_a_markdown_fenced_answer_is_read(self):
@@ -290,7 +317,7 @@ class StateTests(unittest.TestCase):
             {"status": "failed", "name": "GO_b", "artifacts": {}},
         ]
         improvement.record_run(state, params, review, results)
-        self.assertEqual(state["params"]["target_duration_sec"], 28.0)
+        self.assertEqual(state["params"]["target_duration_sec"], 34.0)
         self.assertEqual(state["review"]["status"], "gemini")
         self.assertEqual(len(state["history"]), 1)
         self.assertEqual(state["history"][0]["videos"][0]["video_id"], "abc")
@@ -341,6 +368,27 @@ class DirectionLockTests(unittest.TestCase):
         answer = json.dumps({"next_params": {"language_mode": "ja"}})
         params, _ = self._decide([answer])
         self.assertEqual(params["language_mode"], "en")
+
+    def test_the_reflection_cannot_turn_the_voice_back_on(self):
+        answer = json.dumps({"next_params": {"tts_mode": "full", "narration_ratio": 0.7}})
+        params, review = self._decide([answer])
+        self.assertEqual(review["status"], "gemini")
+        self.assertEqual(params["tts_mode"], "none")
+        self.assertEqual(params["narration_ratio"], 0.0)
+
+    def test_the_reflection_cannot_silence_the_drawing_sound_when_the_voice_is_off(self):
+        answer = json.dumps({"next_params": {"drawing_audio_volume": 0.0}})
+        params, _ = self._decide([answer])
+        self.assertGreaterEqual(params["drawing_audio_volume"], 0.8)
+
+    def test_the_review_prompt_keeps_the_asmr_direction(self):
+        summary = improvement.summarise_performance(rows({"retention": 40.0}))
+        prompt = improvement.review_prompt(summary, improvement.validate_params(), {})
+        self.assertIn("ASMR-led", prompt)
+        self.assertIn('tts_mode is "none"', prompt)
+        self.assertIn("Allowed ranges: target_duration_sec 20-45", prompt)
+        self.assertIn("hook_flash_seconds 0-1.8", prompt)
+        self.assertIn("narration_ratio 0.0-0.95", prompt)
 
     def test_the_reflection_cannot_move_a_language_a_human_chose_either(self):
         config = {

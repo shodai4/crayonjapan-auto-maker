@@ -68,7 +68,7 @@ HOOK_STYLE_FLASH = "finish_flash_to_blank"
 HOOK_STYLE_PREVIEW = "finish_preview"
 HOOK_STYLE_TEXT_ONLY = "text_only"
 HOOK_STYLES = (HOOK_STYLE_FLASH, HOOK_STYLE_PREVIEW, HOOK_STYLE_TEXT_ONLY)
-FLASH_SECONDS = 0.4
+FLASH_SECONDS = 1.3
 FLASH_FADE_SECONDS = 0.12
 # The shortest piece of tail that still reads as "the finished piece" once the
 # flash has taken its share of the hook.
@@ -1446,17 +1446,51 @@ def build_zoom_outro_command(
     fps: int = PROJECT_FPS,
     zoom_start: float = ZOOM_OUTRO_START,
     zoom_end: float = ZOOM_OUTRO_END,
+    audio_source: str = "",
+    audio_start: Optional[float] = None,
 ) -> List[str]:
-    """A still scan turned into a silent 4 s push-in segment for the concat."""
+    """A still scan turned into a silent (or drawing-sound) push-in segment.
+
+    Without ``audio_source`` the zoom carries a silent bed, because the
+    narration covers this closing stretch. With no voiceover (ASMR) there is
+    nothing else to fill it, so the caller can hand in the cut itself and the
+    last seconds of real pastel-on-paper sound continue under the zoom
+    (faded out at the end) instead of leaving four seconds of dead air.
+    """
     seconds = max(float(duration or 0.0), 0.1)
     frames = max(int(round(seconds * int(fps))), 1)
+    video_filter = build_zoom_outro_filter(seconds, width, height, fps, zoom_start, zoom_end)
+    if audio_source:
+        try:
+            start = max(float(audio_start or 0.0), 0.0)
+        except (TypeError, ValueError):
+            start = 0.0
+        fade = min(0.6, seconds / 2.0)
+        filter_complex = (
+            f"[0:v]{video_filter}[v];"
+            f"[1:a]aresample={PROJECT_AUDIO_RATE},"
+            f"apad=whole_dur={seconds:.3f},atrim=0:{seconds:.3f},"
+            f"asetpts=PTS-STARTPTS,"
+            f"afade=t=out:st={max(seconds - fade, 0.0):.3f}:d={fade:.3f}[a]"
+        )
+        return [
+            "ffmpeg", "-y",
+            "-i", artwork_path,
+            "-ss", f"{start:.3f}", "-i", audio_source,
+            "-filter_complex", filter_complex,
+            "-map", "[v]", "-map", "[a]",
+            "-frames:v", str(frames), "-t", f"{seconds:.3f}",
+            *SEGMENT_VIDEO_CODEC_ARGS,
+            *SEGMENT_AUDIO_CODEC_ARGS,
+            output_path,
+        ]
     return [
         "ffmpeg", "-y",
         "-i", artwork_path,
         "-f", "lavfi", "-t", f"{seconds:.3f}",
         "-i", f"anullsrc=r={PROJECT_AUDIO_RATE}:cl=stereo",
         "-filter_complex",
-        f"[0:v]{build_zoom_outro_filter(seconds, width, height, fps, zoom_start, zoom_end)}[v]",
+        f"[0:v]{video_filter}[v]",
         "-map", "[v]", "-map", "1:a:0",
         "-frames:v", str(frames),
         *SEGMENT_VIDEO_CODEC_ARGS,
@@ -1542,7 +1576,15 @@ def assemble_finale(
 
     outro_path = f"{os.path.splitext(output_path)[0]}_zoom.mp4"
     try:
-        create_zoom_outro(artwork_path, outro_path, duration=outro_seconds, runner=runner)
+        # No voiceover means no narration to cover the closing zoom: let the
+        # last seconds of the real drawing sound carry over it (ASMR) rather
+        # than leaving a silent still that the silence gate would hold.
+        audio_source = "" if narration_seconds else base_video
+        audio_start = max(base - outro_seconds, 0.0) if audio_source else None
+        create_zoom_outro(
+            artwork_path, outro_path, duration=outro_seconds, runner=runner,
+            audio_source=audio_source, audio_start=audio_start,
+        )
         concat_segments([base_video, outro_path], output_path, runner=runner)
     finally:
         if os.path.exists(outro_path):

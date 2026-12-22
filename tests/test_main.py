@@ -32,6 +32,31 @@ class ConfigTests(unittest.TestCase):
         weights = sum(style["weight"] for style in config["evolution"]["styles"].values())
         self.assertAlmostEqual(weights, 1.0, places=6)
 
+    def test_config_defaults_are_the_global_asmr_short(self):
+        config = main.load_config(os.path.join(ROOT, "config.yaml"))
+        defaults = config["improvement"]["defaults"]
+        self.assertEqual(float(defaults["target_duration_sec"]), 34.0)
+        self.assertEqual(float(defaults["hook_duration_sec"]), 2.8)
+        self.assertEqual(float(defaults["hook_flash_seconds"]), 1.3)
+        self.assertEqual(float(defaults["finish_hold_seconds"]), 3.0)
+        self.assertEqual(float(defaults["drawing_audio_volume"]), 1.0)
+        self.assertEqual(float(defaults["narration_ratio"]), 0.0)
+        self.assertEqual(defaults["language_mode"], "en")
+        self.assertEqual(defaults["tts_mode"], "none")
+        self.assertIn("link in bio", defaults["cta_text"])
+        self.assertEqual(defaults["cta_question_en"], "")
+        self.assertEqual(defaults["cta_question_ja"], "")
+        self.assertIn("link in bio", config["telop"]["cta_text"])
+
+    def test_the_asmr_style_is_the_main_axis(self):
+        config = main.load_config(os.path.join(ROOT, "config.yaml"))
+        styles = config["evolution"]["styles"]
+        asmr = float(styles["style_C_asmr"]["weight"])
+        for name, block in styles.items():
+            if name != "style_C_asmr":
+                self.assertGreater(asmr, float(block["weight"]))
+        self.assertGreater(asmr, 0.5)
+
     def test_only_asmr_keeps_audio(self):
         self.assertTrue(main.should_keep_audio("style_C_asmr"))
         self.assertFalse(main.should_keep_audio("style_A_material"))
@@ -186,9 +211,9 @@ class TelopIntegrationTests(unittest.TestCase):
         self.assertIn("One tiny", ass)                    # the hook (cleaned)
         self.assertIn("postcard", ass)
         self.assertIn("CrayonJapan", ass)                 # the fixed title
-        # the closing line wraps into two lines, so check both halves
-        self.assertIn("Follow for more", ass)
-        self.assertIn("oil pastel art!", ass)
+        # the closing line is the shop-first call to action, wrapped cleanly
+        self.assertIn("Original oil pastel art", ass)
+        self.assertIn("link in bio", ass)
 
     def test_switching_the_telop_off_leaves_the_plain_srt_path(self):
         config = dict(self.config)
@@ -335,7 +360,8 @@ class ProcessVideoBundleTests(unittest.TestCase):
         self.assertTrue(os.path.exists(bundle["metadata_text"]))
         self.assertTrue(os.path.exists(bundle["metadata_json"]))
         timelapse.assert_called_once()
-        voice.assert_called_once()
+        # The default run is ASMR-led (voice off): no edge-tts call.
+        voice.assert_not_called()
 
     def test_artwork_comes_from_the_raw_recording_not_the_vertical_crop(self):
         bundle, _, artwork, _, _, _ = self._run()
@@ -375,7 +401,7 @@ class ProcessVideoBundleTests(unittest.TestCase):
         self.assertIn("=== OVERSEAS SNS CAPTIONS (JA / 日本語訳) ===", text)
         for keyword in ("Oil Pastel", "Sakura Cray-Pas"):
             self.assertIn(keyword, text)
-        for tag in ("#oilpastel", "#sakuracraypas", "#crayonart", "#artprocess"):
+        for tag in ("#oilpastel", "#timelapse", "#japaneseart", "#artprocess", "#shorts"):
             self.assertIn(tag, text)
         self.assertIn("--- Pinterest ---", text)
         self.assertIn("https://crayonjapan.base.shop/", text)
@@ -427,9 +453,13 @@ class ProcessProjectBundleTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.config = main.load_config(os.path.join(ROOT, "config.yaml"))
         self.out = os.path.join(self.tmp.name, "output")
+        improvement.clear_active_params()
         self.work = os.path.join(self.tmp.name, "work")
         self.fetched = []
         self.runner_cmds = []
+
+    def tearDown(self):
+        improvement.clear_active_params()
 
     def _clip(self, file_id, name, duration=120.0, size=1024):
         return drive_sync.DriveFileRef(id=file_id, name=name, size=size, duration_seconds=duration)
@@ -592,6 +622,7 @@ class ProcessProjectBundleTests(unittest.TestCase):
         self.assertTrue(finish[finish.index("-i") + 1].endswith("part2.mp4"))
 
     def test_the_zoom_is_sized_from_the_measured_narration(self):
+        improvement.set_active_params({"tts_mode": "short", "narration_ratio": 0.62})
         params = improvement.config_params(self.config)
         bundle, _ = self._run(self._source())
         self.assertEqual(
@@ -607,6 +638,16 @@ class ProcessProjectBundleTests(unittest.TestCase):
         self.assertEqual(self.keyframes_source, self.finale_kwargs["base_video"])
         self.assertFalse(os.path.exists(self.finale_kwargs["base_video"]))
         self.assertEqual(bundle["finale"]["zoom_outro"], 1)
+
+    def test_the_zoom_ignores_the_voice_when_the_voice_is_off(self):
+        # Default run: narration_ratio 0 / tts_mode none, so the zoom is sized
+        # from the target, never from the silent track.
+        _, _ = self._run(self._source())
+        self.assertIsNone(self.finale_kwargs["narration_seconds"])
+        self.assertAlmostEqual(
+            self.finale_kwargs["target_total"],
+            improvement.config_params(self.config)["target_duration_sec"],
+        )
 
     def test_each_clip_is_downloaded_once_and_deleted_again(self):
         self._run(self._source())
@@ -647,10 +688,12 @@ class ProcessProjectBundleTests(unittest.TestCase):
 
     def test_a_shorter_final_clip_does_not_get_a_longer_hook(self):
         videos = [self._clip("v1", "part1.mp4", 120.0), self._clip("v2", "finish.mp4", 2.0)]
+        params = improvement.config_params(self.config)
+        tail = max(params["hook_duration_sec"] - params["hook_flash_seconds"], 0.0)
         with mock.patch.object(main, "probe_duration", return_value=2.0):
             self._run(self._source(videos=videos))
         hook = next(cmd for cmd in self.runner_cmds if "-ss" in cmd)
-        self.assertEqual(hook[hook.index("-t") + 1], "2.000")
+        self.assertEqual(hook[hook.index("-t") + 1], f"{tail:.3f}")
         self.assertEqual(hook[hook.index("-ss") + 1], "0.000")
 
 
@@ -981,13 +1024,20 @@ class RunParameterTests(unittest.TestCase):
         return bundle, timelapse, gemini, voice, ran, mux, row
 
     def test_the_short_is_rendered_at_the_new_length_and_hook(self):
-        bundle, timelapse, _, _, _, _, _ = self._run()
+        bundle, timelapse, _, voice, ran, mux, _ = self._run()
         kwargs = timelapse.call_args.kwargs
-        self.assertAlmostEqual(kwargs["target_duration"], 28.0)
+        self.assertAlmostEqual(kwargs["target_duration"], 34.0)
         self.assertEqual(kwargs["hook_style"], "finish_flash_to_blank")
-        self.assertAlmostEqual(kwargs["hook_duration"], 2.4)
-        self.assertAlmostEqual(kwargs["flash_seconds"], 0.4)
-        self.assertEqual(bundle["params"]["language_mode"], "bilingual")
+        self.assertAlmostEqual(kwargs["hook_duration"], 2.8)
+        self.assertAlmostEqual(kwargs["flash_seconds"], 1.3)
+        self.assertEqual(bundle["params"]["language_mode"], "en")
+        self.assertEqual(bundle["params"]["tts_mode"], "none")
+        self.assertTrue(kwargs["keep_audio"])
+        # Voice off: no edge-tts call, and the drawing sound keeps its full level.
+        ran.assert_not_called()
+        voice.assert_not_called()
+        self.assertAlmostEqual(mux.call_args.kwargs["original_volume"], 1.0)
+        self.assertTrue(mux.call_args.kwargs["keep_original_audio"])
 
     def test_a_pinned_parameter_set_changes_the_render(self):
         improvement.set_active_params(
@@ -1019,7 +1069,9 @@ class RunParameterTests(unittest.TestCase):
         return os.path.join(self.out, "missing.mp3")
 
     def test_a_japanese_short_is_spoken_by_the_japanese_voice(self):
-        improvement.set_active_params({"language_mode": "ja", "tts_mode": "short"})
+        improvement.set_active_params(
+            {"language_mode": "ja", "tts_mode": "short", "narration_ratio": 0.62}
+        )
         _, _, _, voice, ran, _, _ = self._run()
         self.assertTrue(ran.called)
         args, kwargs = voice.call_args.args, voice.call_args.kwargs
@@ -1027,7 +1079,9 @@ class RunParameterTests(unittest.TestCase):
         self.assertIn("まっ白な紙", args[0])
 
     def test_the_english_mode_keeps_the_english_voice(self):
-        improvement.set_active_params({"language_mode": "en"})
+        improvement.set_active_params(
+            {"language_mode": "en", "tts_mode": "short", "narration_ratio": 0.62}
+        )
         _, _, _, voice, _, _, _ = self._run()
         self.assertEqual(voice.call_args.kwargs["voice"], main.TTS_VOICE)
         self.assertIn("postcard", voice.call_args.args[0])
@@ -1050,8 +1104,9 @@ class RunParameterTests(unittest.TestCase):
         with open(bundle["telop"], "r", encoding="utf-8") as handle:
             ass = handle.read()
         self.assertIn("ちいさな", ass)
-        self.assertIn("次は何を描いてほしい", ass)   # the closing question
         self.assertIn("Noto Sans CJK JP", ass)
+        self.assertIn("オリジナル原画", ass)  # the shop CTA in Japanese
+        self.assertNotIn("次は何を描いてほしい", ass)  # the chatty ask is off by default
 
     def test_the_english_mode_keeps_the_english_hook_on_screen(self):
         improvement.set_active_params({"language_mode": "en"})
@@ -1060,10 +1115,13 @@ class RunParameterTests(unittest.TestCase):
             ass = handle.read()
         self.assertIn("One tiny", ass)
         self.assertIn("postcard", ass)
-        self.assertIn("What should I draw", ass)
+        self.assertIn("Original oil pastel art", ass)
+        self.assertIn("link in bio", ass)
         self.assertNotIn("次は何を描いてほしい", ass)
+        self.assertNotIn("What should I draw", ass)
 
     def test_the_bilingual_mode_shows_both_and_never_drops_the_shop_link(self):
+        improvement.set_active_params({"language_mode": "bilingual"})
         bundle, _, _, _, _, _, _ = self._run(upload=True)
         with open(bundle["telop"], "r", encoding="utf-8") as handle:
             ass = handle.read()
@@ -1155,7 +1213,7 @@ class LearningLoopTests(unittest.TestCase):
             )
         self.assertEqual(review["status"], "gemini-failed")
         self.assertIn("boom", review["error"])
-        self.assertEqual(params["target_duration_sec"], 28.0)
+        self.assertEqual(params["target_duration_sec"], 34.0)
         self.assertTrue(any("boom" in line for line in logs))
 
     def test_a_disabled_improvement_block_uses_the_config_defaults(self):
@@ -1167,7 +1225,8 @@ class LearningLoopTests(unittest.TestCase):
             )
         restore.assert_not_called()
         self.assertEqual(review["status"], "disabled")
-        self.assertEqual(params["language_mode"], "bilingual")
+        self.assertEqual(params["language_mode"], "en")
+        self.assertEqual(params["tts_mode"], "none")
 
     def test_finish_writes_the_history_and_pushes_it_to_drive(self):
         results = [

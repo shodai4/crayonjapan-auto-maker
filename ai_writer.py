@@ -115,7 +115,7 @@ def choose_best_style(
     config: dict,
     rng: Optional[random.Random] = None,
 ) -> str:
-    """Pick the narrative style for the next video."""
+    """Pick the narrative style for the next video, weighted by config."""
     rng = rng or random
     styles_cfg = config["evolution"]["styles"]
     style_names: List[str] = list(styles_cfg.keys())
@@ -125,16 +125,19 @@ def choose_best_style(
         print(f"[style] {STYLE_OVERRIDE_ENV}={override} in use; the learned pick is skipped")
         return override
 
+    def _random_pick() -> str:
+        return rng.choice(_weighted_style_pool(style_names, styles_cfg))
+
     explore_rate = float(config["evolution"].get("exploration_rate", 0.25))
 
     rows = load_performance(csv_path)
     if not rows or len(rows) < 3:
-        return rng.choice(style_names)
+        return _random_pick()
     if rng.random() < explore_rate:
-        return rng.choice(style_names)
+        return _random_pick()
 
     if "style_used" not in rows[0] or "avg_view_percentage" not in rows[0]:
-        return rng.choice(style_names)
+        return _random_pick()
 
     # Mean retention per style, ignoring rows whose number does not parse
     # (the dropna() the groupby used to do). The first style wins a tie,
@@ -155,6 +158,28 @@ def choose_best_style(
         return rng.choice(style_names)
     best = max(totals, key=lambda style: totals[style] / counts[style])
     return str(best)
+
+
+def _weighted_style_pool(style_names: Sequence[str], styles_cfg: Mapping[str, object]) -> List[str]:
+    """The styles repeated by their configured weight, for a weighted pick.
+
+    ``evolution.styles.<name>.weight`` decides how often the random pick (no
+    data yet, an exploration run, or a broken row) lands on a style, so the
+    ASMR style's larger weight actually makes it the main axis. A missing or
+    broken weight counts as 1.0, and an all-zero table falls back to the plain
+    list of names.
+    """
+    pool: List[str] = []
+    for name in style_names:
+        block = styles_cfg.get(name) if isinstance(styles_cfg, Mapping) else None
+        try:
+            weight = float((block or {}).get("weight", 1.0))
+        except (TypeError, ValueError, AttributeError):
+            weight = 1.0
+        if not (weight > 0) or weight != weight:  # negative, zero or NaN
+            continue
+        pool.extend([str(name)] * max(int(round(weight * 100)), 1))
+    return pool or [str(name) for name in style_names]
 
 
 def _narration_range(style_key: str, params=None) -> tuple:
@@ -190,8 +215,28 @@ def build_script_prompt(style_key: str, config: dict, reference_scan: bool = Fal
     material = config["brand"]["material_name"]
     theme = config["brand"].get("theme", "Happy everyday moments")
     word_min, word_max = _narration_range(style_key, params)
+    voice_off = False
+    if params is not None:
+        from improvement import narrated_seconds
+
+        tts_mode = str(params.get("tts_mode", "short"))
+        voice_off = tts_mode == "none" or narrated_seconds(params) <= 0
     asmr_note = ""
-    if style_key == ASMR_STYLE_KEY:
+    if voice_off:
+        if style_key == ASMR_STYLE_KEY:
+            asmr_note = (
+                f"\nThis is the ASMR-led style with the voiceover OFF: the real pastel-on-paper "
+                f"sound carries the video, and the script text is only the short written story "
+                f"for the description ({word_min}-{word_max} words). Write it to read, not to "
+                f"be spoken aloud."
+            )
+        else:
+            asmr_note = (
+                f"\nThe voiceover is OFF (drawing sound only): write \"narration\" as a short "
+                f"written story of the artwork for the description ({word_min}-{word_max} words), "
+                f"vivid and concrete, not a spoken script."
+            )
+    elif style_key == ASMR_STYLE_KEY:
         asmr_note = (
             f"\nThis is the ASMR style: the drawing sound stays in front, so speak "
             f"softly and calmly ({word_min}-{word_max} words). "
@@ -267,14 +312,15 @@ timeline:
 {timeline}
 
 One idea per Short: this motif and nothing else - never a second subject, never a
-digression.
+digression. This Short is for an overseas audience: every on-screen and upload
+field is simple, natural English.
 
-Four things every Short has to do, woven into the narration itself (never read
-out as a list, never a checklist):
-1. Hook (0-3s): The first spoken line names the motif and the payoff - what is being
-drawn and what the finished piece will look like - in the first seconds, in the same
-words as the on-screen hook text. The first frame, the first line and the hook text
-all point at the same payoff. No greeting, no warm-up, no logo.
+Four things every Short has to do, woven into the on-screen hook and the script
+itself (never read out as a list, never a checklist):
+1. Hook (0-3s): The on-screen hook names the motif and the payoff - what is being
+drawn and what the finished piece will look like - in the first seconds; the first line of
+the story says it in the same words as the on-screen hook text. The first frame and the
+hook text point at the same payoff. No greeting, no warm-up, no logo.
 2. Sensory Language: Use words like 'creamy', 'buttery', 'vibrant', 'crisp' to emphasize the material's quality.
 3. Loop-friendly Ending: The last sentence echoes the first line's words, so the ending
 naturally leads back to the beginning, or ends with a strong, satisfying punchline.
@@ -292,10 +338,10 @@ front, the point inside the first 40 characters, under 65 characters in total. N
 2. "hook_text": The same payoff as the first spoken line, as on-screen hook text for
 the first 2.5 seconds (max 7 words) - the first frame, the first line and this text
 all point at the same payoff.
-3. "narration": Natural, engaging voiceover script of {word_min}-{word_max} words (this Short is about {total_seconds} s), written to be spoken aloud: mostly sentences under 14 words. Open on the hook: name the motif and the payoff in the first sentence, so the first spoken words say the topic aloud. One idea only. Hold the reveal: describe the process without giving away the finished look until the end. Keep the sensory words coming, mention {material} naturally, say the one true detail (point 4) once in concrete words, and close so the ending leads back to the opening. Do not leave a silent stretch longer than a breath anywhere the voice is used.
-4. "description": 1-2 plain sentences about the artwork that restate the topic in
-different words from the title, then 3-5 hashtags (#SakuraCrayPas #OilPastelArt
-#CrayPasSpecialist #OriginalPostcard #CrayonJapan). No "#Shorts". The pipeline adds the shop call
+3. "narration": Written story of {word_min}-{word_max} words for this {total_seconds} s Short, in plain, vivid English: one idea only, mostly short sentences. Open on the hook: name the motif and the payoff in the first sentence. Hold the reveal: describe the process without giving away the finished look until the end. Keep the sensory words coming, mention {material} naturally, say the one true detail (point 4) once in concrete words, and close so the ending leads back to the opening. If the voiceover is on, write it to be spoken aloud with no long pauses; with the voiceover off it is read in the description.
+4. "description": 1-2 plain English sentences about the artwork for overseas viewers that restate the topic in
+different words from the title, then 3-5 hashtags (#oilpastel #timelapse
+#japaneseart #artprocess #shorts). No "#Shorts" beyond those hashtags. The pipeline adds the shop call
 to action ({shop_url}) to this field itself, so write the story and the hashtags - do
 not write the shop link or a "shop this piece" line.
 5. "tags": List of 10 relevant tags, English only, no Japanese tags.
@@ -337,13 +383,14 @@ def _run_shape(total_seconds: int, params=None) -> tuple:
     from improvement import narrated_seconds
 
     spoken = narrated_seconds(params)
+    tts_mode = str(params.get("tts_mode", "short"))
+    voice_off = tts_mode == "none" or spoken <= 0
     speech_end = max(int(min(spoken, total_seconds - 2)), 6)
     punch_end = max(min(speech_end + 4, total_seconds - 1), speech_end + 1)
-    tts_mode = str(params.get("tts_mode", "short"))
     voice_note = (
         "- The voice is off for this Short (drawing sound only). Write the narration as the\n"
         "  written story of the artwork for the description, short and vivid.\n"
-        if tts_mode == "none"
+        if voice_off
         else (
             f"- 0-3 s: the hook (point 1 below): name the motif and the payoff in the first\n"
             f"sentence, so the topic is said aloud at once. No greeting, no warm-up.\n"
@@ -375,7 +422,7 @@ def _run_shape(total_seconds: int, params=None) -> tuple:
         )
     else:
         language = "\nOn-screen language: English only. The Japanese fields are for the artist's check.\n"
-    return "\n".join([voice_note]) if tts_mode == "none" else voice_note, language
+    return "\n".join([voice_note]) if voice_off else voice_note, language
 
 
 def _text(value: object) -> str:
@@ -764,15 +811,14 @@ FALLBACK_TAGS = (
     "satisfying art",
     "hand drawn",
 )
-# The description carries 3-5 hashtags, no #Shorts: the same five the Gemini
-# prompt asks for, so the template and the model agree. #CrayonJapan is the
-# channel tag, and the pack's "CrayonJapan" needle comes from it.
+# The description carries 3-5 hashtags in the same overseas art set the
+# Gemini prompt asks for, so the template and the model agree.
 FALLBACK_HASHTAGS = (
-    "#SakuraCrayPas",
-    "#OilPastelArt",
-    "#CrayPasSpecialist",
-    "#OriginalPostcard",
-    "#CrayonJapan",
+    "#oilpastel",
+    "#timelapse",
+    "#japaneseart",
+    "#artprocess",
+    "#shorts",
 )
 
 

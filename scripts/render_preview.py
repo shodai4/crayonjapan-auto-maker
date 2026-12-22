@@ -67,13 +67,13 @@ def parse_args(argv=None):
     parser.add_argument("--input", required=True, help="A local recording to render")
     parser.add_argument("--output", default="output_preview", help="Output root")
     parser.add_argument(
-        "--language", default="bilingual", choices=list(improvement.LANGUAGE_MODES)
+        "--language", default="en", choices=list(improvement.LANGUAGE_MODES)
     )
-    parser.add_argument("--duration", type=float, default=28.0)
+    parser.add_argument("--duration", type=float, default=34.0)
     parser.add_argument(
         "--hook-style", default="finish_flash_to_blank", choices=list(improvement.HOOK_STYLES)
     )
-    parser.add_argument("--tts-mode", default="short", choices=list(improvement.TTS_MODES))
+    parser.add_argument("--tts-mode", default="none", choices=list(improvement.TTS_MODES))
     return parser.parse_args(argv)
 
 

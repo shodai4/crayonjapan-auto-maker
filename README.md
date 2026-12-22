@@ -7,12 +7,12 @@ actually watch.
 
 ## What it does
 
-1. **Opening hook (0-3 s)** – by default a 0.4 s flash of the *finished* artwork, then the
+1. **Opening hook (0-3 s)** – by default a 1.3 s flash of the *finished* artwork, then the
    last seconds of the drawing at natural speed, then the blank page the time-lapse starts
    from: "this is where it ends" before "this is where it begins". The drawing sound under
    the hook is boosted (+6 dB) because that paper-and-pastel noise is the strongest reason to
    stay. `hook_style` switches it to the previous finish preview or to text only.
-2. **Vertical time-lapse, 20-32 s by default (28 s)** – the whole recording is sped up and
+2. **Vertical time-lapse, 20-45 s range (34 s default)** – the whole recording is sped up and
    fitted to 1080x1920 (9:16). `video.pace_mode: realtime_cuts` renders the body the other
    way instead: motion-active moments cut together at natural speed, a few seconds each,
    spread across the recording (one cut per narration phrase when phrase timings are known),
@@ -30,23 +30,26 @@ actually watch.
    artwork JPEG (whole sheet, never cropped, shrunk to 1080 px wide) and is given to Gemini;
    without a scan, the completed illustration is pulled from the last frame of the last clip.
 5. **Gemini script** – four keyframes (plus the scanned artwork when there is one) are sent to
-   `gemini-3-flash-preview`, which returns the title, on-screen hook text, English narration,
-   description and tags as JSON, plus the Japanese title / hook / narration for the check and
-   the on-screen Japanese. The voice is budgeted from the target length (about 62 % of the
-   Short: 40-54 words at 28 s) instead of running the whole way through, so the drawing sound
-   keeps a share of it; the prompt is grounded in the artist's own channel in `config.yaml`
-   (`brand.artist_notes`). The client is pinned to **`v1beta`** (the `gemini-3` models are not
-   served on `v1`, which answers `404 NOT_FOUND`), and if a model is retired, out of free-tier
-   quota or overloaded the next one in `FALLBACK_MODELS` is tried instead.
-6. **Voice + telop** – `edge-tts` narrates: en-US-JennyNeural normally, ja-JP-NanamiNeural
-   when the run's `language_mode` is `ja`. The word timings it reports become the on-screen
-   telop (see *Telop* below); the SRT cues are still written for the caption track. When a
-   Japanese voice answers with no usable word boundaries the captions are cut into short
-   sentence cues and spread over the measured voice. The narration is measured after it is
+   `gemini-3-flash-preview`, which returns the English title, on-screen hook text, a short
+   written story, description and tags as JSON, plus the Japanese title / hook / story for
+   the artist's check. The default run is ASMR-led (voiceover off): the story is only a short
+   written caption (16-32 words) and the real pastel-on-paper sound carries the Short; with
+   a spoken voice enabled (`narration_ratio` > 0) the voice is budgeted from the target
+   length instead of running the whole way through. The prompt is grounded in the artist's
+   own channel in `config.yaml` (`brand.artist_notes`). The client is pinned to **`v1beta`**
+   (the `gemini-3` models are not served on `v1`, which answers `404 NOT_FOUND`), and if a
+   model is retired, out of free-tier quota or overloaded the next one in `FALLBACK_MODELS`
+   is tried instead.
+6. **Voice + telop** – `tts_mode: none` is the default (narration_ratio 0.0): a silent track
+   keeps the mux valid and the drawing sound carries the Short at full volume. A voice can
+   still be switched on (`tts_mode: short` / `full`, with `narration_ratio` > 0): `edge-tts`
+   then narrates in en-US-JennyNeural, or ja-JP-NanamiNeural when `language_mode` is `ja`,
+   and its word timings become the captions. The default on-screen language is `en`: one
+   simple English line per item, no Japanese. The narration is measured after it is
    synthesised: if it runs longer than the planned cut, the closing zoom grows (3-8 s) so
-   `-shortest` never cuts the last line, and the whole Short stays under the 58 s guard.
-   The voice can also be switched off (`tts_mode: none`): then a silent track keeps the mux
-   valid and the drawing sound carries the Short.
+   `-shortest` never cuts the last line, and the whole Short stays under the 58 s guard. When
+   the voice is off, the closing zoom carries the last seconds of the real drawing sound
+   (faded out) instead of four seconds of silence.
 7. **Shop call to action + upload** – the description is closed with the same two-language
    shop block every time (`Original artwork available at: <shop url>` and
    `1点ものの原画はこちらで販売中です：<shop url>`, in front of the hashtags), so the link to the
@@ -108,10 +111,10 @@ the plain SRT cues. Every rule below is covered by `tests/test_telop.py`.
 | Karaoke | one overlay per spoken word, on a layer above the card: that word turns gold, grows to 112 % (settling to 106 %) and gets an underline. Every word gap is drawn as a space plus a hard space, in the card and the overlay alike, because one space is not enough room for the grown word: at 124 % its outline ran into its neighbour (`creamyblue`). |
 | Hook | `hook_text` pops in (45 % -> 112 % -> 100 %) over the first 3 s, and always shows its whole sentence: when it does not fit at 96 px the font steps down 2 px at a time (never below 58 px) into two lines, or three when it needs them. It is never cut with an ellipsis. |
 | Fixed title | `CrayonJapan / <title>` (hashtags and emoji removed, accented letters like `é` kept, cut on a word boundary) at 40 px, 60 % transparent, for the whole Short. |
-| Closing line | `cta_text` (and `cta_text_ja`) from `config.yaml` over the outro (`Follow for more oil pastel art!` / `フォローしてね！`), in the caption band for at least 2.4 s; when the narration runs so late that the captions are still on screen it stacks just above them instead of drawing gold over white. |
-| Question | `cta_question_ja` / `cta_question_en` (`次は何を描いてほしい？` / `What should I draw next?`) rides 300 px above the closing line for the same stretch, asking for the next motif in the comment column. |
+| Closing line | `cta_text` (and `cta_text_ja`) from `config.yaml` over the outro, defaulting to the shop-first line `Original oil pastel art — link in bio` (2 lines, no ellipsis), in the caption band for at least 2.4 s; when the narration runs so late that the captions are still on screen it stacks just above them instead of drawing gold over white. |
+| Question | `cta_question_ja` / `cta_question_en` ride 300 px above the closing line for the same stretch. Both are empty by default now: the ending carries the single shop message instead of a chatty question (set them in `config.yaml` to bring it back). |
 | Japanese | kana and kanji are drawn with the bundled **Noto Sans CJK JP** (`\fn` per run, `fontsdir=` on the `ass` filter), measured with the same file so a Japanese line wraps by character, never mid-frame. A line never starts with `。` `、`. |
-| Bilingual | `language_mode: bilingual` puts the Japanese hook large with the English line under it at 62 % and anchors the block under the top bar; the title follows with the Japanese title and the English one under it, starting after the hook so the two never overlap. |
+| Language | `language_mode: en` is the default: one simple English line per item (hook, title, closing shop line), no Japanese on screen. `bilingual` and `ja` remain explicit choices in `config.yaml` and are covered by the same tests. |
 
 `telop.enabled: false` in `config.yaml` puts the plain SRT burn back; `telop.font` pins a font
 family instead of the auto-detect. The SRT is written either way and stays in the upload pack.
@@ -124,13 +127,13 @@ a block that can be pasted into each app as it is:
 ```
 === OVERSEAS SNS CAPTIONS (TikTok / Instagram Reels / Pinterest) ===
 KEYWORDS : Oil Pastel / Sakura Cray-Pas
-HASHTAGS : #oilpastel #sakuracraypas #crayonart #artprocess #oilpastelart #arttok ...
+HASHTAGS : #oilpastel #timelapse #japaneseart #artprocess #shorts #oilpastelart #sakuracraypas #arttok ...
 
 --- TikTok ---
 Oil Pastel on paper with Sakura Cray-Pas Specialist: A sakura petal pressed into creamy pink layers.
 Layered until the colour glows.
 
-#oilpastel #sakuracraypas #crayonart #artprocess #oilpastelart #arttok
+#oilpastel #timelapse #japaneseart #artprocess #shorts #oilpastelart #sakuracraypas #arttok
 ```
 
 The same block in Japanese follows it under `=== OVERSEAS SNS CAPTIONS (JA / 日本語訳) ===`,
@@ -139,7 +142,7 @@ for the artist's check before posting.
 | what | how |
 | --- | --- |
 | Search keywords | **Oil Pastel** is the phrase overseas viewers search for, so it opens every caption; **Sakura Cray-Pas** names the Japanese maker beside it. Both are in `KEYWORDS`. |
-| Hashtags | `#oilpastel` `#sakuracraypas` `#crayonart` `#artprocess` lead every platform's tag line; TikTok, Instagram and Pinterest each get their own extras after those four. |
+| Hashtags | `#oilpastel` `#timelapse` `#japaneseart` `#artprocess` `#shorts` lead every description and every platform's tag line; TikTok, Instagram and Pinterest each get their own extras after those five. |
 | Subject | one English sentence from Gemini (`overseas_caption`) names the artwork; the artist's hook, then the title, stands in when the reply has no sentence. Emoji, hashtags, links and Japanese are stripped, and a long line is cut on a word boundary. |
 | Platform shape | TikTok stays short, Instagram Reels adds the 1-of-1 / link-in-bio line, Pinterest adds the BASE shop link (it is the one that allows a link in the caption). |
 | Without Gemini | the block is assembled by `metadata_writer.build_overseas_captions` from the script and `config.yaml` alone, so an outage or an offline run still writes every keyword and hashtag. Nothing is posted automatically: the block is text in the pack. |
@@ -438,9 +441,16 @@ cron from `.github/workflows/auto-edit.yml` and delete the Apps Script trigger.
 
 | style | intent |
 | --- | --- |
-| `style_A_material` | texture, pigment and colour layering of the oil pastels |
-| `style_B_story` | warm story about the everyday moment behind the motif |
-| `style_C_asmr` | minimal narration; the drawing sound itself carries the video |
+| `style_C_asmr` (0.6) | **main axis**: ASMR-led, no narration - the real pastel-on-paper sound and the strokes carry the video. The script is only a short written story for the description. |
+| `style_A_material` (0.2) | texture, pigment and colour layering of the oil pastels, written for the description (no voiceover) |
+| `style_B_story` (0.2) | warm story about the everyday moment behind the motif, written for the description (no voiceover) |
+
+The weights in `evolution.styles.<name>.weight` now drive the random pick (no data yet, an
+exploration run, or a broken row), so the ASMR style is the main axis there; once three
+Shorts have measured retention the best-performing style still wins the automatic pick.
+The voice and on-screen language are run parameters (below), not style-dependent: the
+default run has `tts_mode: none`, `narration_ratio: 0.0` and `language_mode: en` for every
+style.
 
 Whichever style is chosen, the prompt asks for the three things a Short needs to travel,
 woven into the narration rather than read as a list: a **curiosity-gap hook** in the first
@@ -448,9 +458,12 @@ sentence (0-3 s), **sensory language** for the material (`creamy`, `buttery`, `v
 `crisp`), and a **loop-friendly ending** that leads back to the opening or lands on a
 punchline. The narration length, the JSON keys and the Japanese translation are unchanged.
 
-`style_C_asmr` is the one style that keeps the original audio: `build_vertical_timelapse(...,
+`style_C_asmr`, and every style now that `drawing_audio_volume` defaults to `1.0`,
+keeps the original audio: `build_vertical_timelapse(...,
 keep_audio=True)` keeps the pastel-on-paper sound, and `main.py` mixes that track under the
-narration with `amix`. Because FFmpeg's `atempo` only accepts 0.5–2.0 per stage, the
+narration (or alone, when the voice is off) with `amix`. When the voice is off the closing
+zoom also carries the last seconds of the real drawing sound (faded out) instead of a silent
+still, so the ASMR Short never ends in dead air. Because FFmpeg's `atempo` only accepts 0.5–2.0 per stage, the
 time-lapse speed is applied as a chain (e.g. 10x becomes `atempo=2,atempo=2,atempo=2,atempo=1.25`).
 If the source has no audio stream, the render simply stays muted instead of failing.
 
@@ -475,28 +488,32 @@ The parameters and their allowed ranges:
 
 | parameter | default | range | what it changes |
 | --- | --- | --- | --- |
-| `target_duration_sec` | 28 | 20-32 | the finished Short |
+| `target_duration_sec` | 34 | 20-45 | the finished Short |
 | `hook_style` | `finish_flash_to_blank` | `finish_preview`, `text_only` | the opening |
-| `hook_duration_sec` / `hook_flash_seconds` | 2.4 / 0.4 | 1.2-3.0 / 0-0.9 | flash + tail split |
+| `hook_duration_sec` / `hook_flash_seconds` | 2.8 / 1.3 | 1.2-3.0 / 0-1.8 | flash + tail split (capped below the 2 s silence gate) |
 | `hook_audio_boost_db` | 6 | 0-12 | how loud the drawing sound is in the opening |
-| `finish_hold_seconds` | 2.5 | 1-5 | the slow look at the finished piece |
-| `drawing_audio_volume` | 0.5 | 0-1 | drawing sound under the voice (0 = voice only); the drawing sound is the content, so it sits clearly audible |
-| `narration_ratio` | 0.62 | 0.3-0.95 | share of the Short the voice fills |
+| `finish_hold_seconds` | 3.0 | 1-5 | the slow look at the finished piece |
+| `drawing_audio_volume` | 1.0 | 0-1 | drawing sound level (the ASMR content); with the voice off it is kept at least 0.8 |
+| `narration_ratio` | 0.0 | 0.0-0.95 | share of the Short the voice fills; 0.0 = voice off |
 | `tempo` | 1.0 | 0.8-2.0 | body speed beyond the target |
 | `language_mode` | `en` | `bilingual`, `ja`, `en` | on-screen language (and the voice); the reflection cannot switch it |
 | `pace_mode` | `timelapse` | `realtime_cuts` | body pace: whole recording sped up, or active moments at natural speed |
-| `tts_mode` | `short` | `full`, `none` | how much (or whether) a voice is used |
-| `cta_text` / `cta_text_ja` | Follow line | - | the closing line |
-| `cta_question_en` / `cta_question_ja` | What should I draw next? / 次は何を描いてほしい？ | - | the comment question |
+| `tts_mode` | `none` | `short`, `full`, `none` | whether a voice is used (the reflection cannot turn it back on) |
+| `cta_text` / `cta_text_ja` | `Original oil pastel art — link in bio` / `オリジナル原画はプロフィールのリンクから` | - | the closing shop line |
+| `cta_question_en` / `cta_question_ja` | empty | - | optional comment question (off by default) |
 
 Without enough data (fewer than `improvement.min_rows` measured Shorts), when Gemini fails,
 or when its answer cannot be parsed, the run ships the defaults in `config.yaml`
 (`improvement.defaults`) and logs why - the render never depends on the reflection.
 `--ignore-pdca` renders with those defaults and skips collection, for a comparable manual run.
 
-Two directions are not the reflection's to move. `language_mode` stays whatever
+The overseas ASMR direction is not the reflection's to move. `language_mode` stays whatever
 `config.yaml` says: the channel is made for viewers overseas, so the loop can never switch it
-back to `bilingual` or `ja` on its own (a human still can, in `config.yaml`). `pace_mode` is
+back to `bilingual` or `ja` on its own (a human still can, in `config.yaml`). When the
+configured voice is off (`tts_mode: none` or `narration_ratio: 0.0`), the reflection also
+cannot turn `tts_mode` back to a spoken mode or raise `narration_ratio`, and cannot turn
+`drawing_audio_volume` below 0.8 - so one bad Gemini suggestion cannot undo the ASMR format.
+`pace_mode` is
 a controlled experiment instead: the reflection compares retention by pace (`by_pace_mode`
 in the summary) and may switch it, but only after one pace has run for 2 consecutive Shorts,
 so a switch is never decided on a single video. At one video a day that is about four days
@@ -553,8 +570,9 @@ FFmpeg and edge-tts are the real ones; Gemini and YouTube are replaced by a cann
 fixed parameter set, so nothing is uploaded and no quota is spent:
 
 ```bash
-python3 -m scripts.render_preview --input preview/sample.mp4 --language bilingual
-python3 -m scripts.render_preview --input preview/sample.mp4 --language ja --hook-style text_only
+python3 -m scripts.render_preview --input preview/sample.mp4          # default: en / no voice / 34 s
+python3 -m scripts.render_preview --input preview/sample.mp4 --language ja --tts-mode short
+python3 -m scripts.render_preview --input preview/sample.mp4 --language bilingual --hook-style text_only
 ```
 
 The frames worth checking are 0.4 s (the flash), 1.5 s (the hook), the middle of the body, and

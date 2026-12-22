@@ -59,7 +59,15 @@ _URL = re.compile(r"https?://\S+")
 # so a Gemini outage or an offline run still produces it.
 OVERSEAS_MAIN_KEYWORD = "Oil Pastel"
 OVERSEAS_MATERIAL_KEYWORD = "Sakura Cray-Pas"
-OVERSEAS_REQUIRED_HASHTAGS = ("#oilpastel", "#sakuracraypas", "#crayonart", "#artprocess")
+# The overseas art hashtags lead every description and caption; each platform
+# appends its own extras after these five.
+OVERSEAS_REQUIRED_HASHTAGS = (
+    "#oilpastel",
+    "#timelapse",
+    "#japaneseart",
+    "#artprocess",
+    "#shorts",
+)
 OVERSEAS_PLATFORMS = ("tiktok", "instagram", "pinterest")
 OVERSEAS_PLATFORM_LABELS = {
     "tiktok": "TikTok",
@@ -67,9 +75,9 @@ OVERSEAS_PLATFORM_LABELS = {
     "pinterest": "Pinterest",
 }
 OVERSEAS_PLATFORM_HASHTAGS = {
-    "tiktok": ("#oilpastelart", "#arttok"),
-    "instagram": ("#oilpastelart", "#crayonartwork", "#artreels", "#reelsart"),
-    "pinterest": ("#oilpastelart", "#arttimelapse"),
+    "tiktok": ("#oilpastelart", "#sakuracraypas", "#arttok"),
+    "instagram": ("#oilpastelart", "#sakuracraypas", "#artreels", "#CrayonJapan"),
+    "pinterest": ("#oilpastelart", "#sakuracraypas", "#arttimelapse"),
 }
 # The subject is one short sentence; a long reply is cut on a word boundary so
 # the caption stays readable on a phone.
@@ -265,15 +273,18 @@ def _drop_shop_only_lines(text: str, url: str) -> str:
 
 
 def _normalise_hashtags(hashtags: str) -> str:
-    """The trailing hashtag block: no ``#Shorts``, at most five, no repeats.
+    """The trailing hashtag block: at most five, no repeats.
 
-    The description asks for 3-5 hashtags; a reply that still carries
-    ``#Shorts`` (it adds nothing to reach) or six tags gets trimmed here, so
-    the upload description always matches the brief.
+    The description asks for 3-5 hashtags; a reply that carries six tags gets
+    trimmed here, so the upload description always matches the brief.
     """
     kept: List[str] = []
     for tag in (hashtags or "").split():
         if tag.lower() == "#shorts":
+            # #shorts is one of the overseas hashtags now; keep the first one.
+            if any(item.lower() == tag.lower() for item in kept):
+                continue
+            kept.append("#shorts")
             continue
         if tag.startswith("#") and tag not in kept:
             kept.append(tag)
@@ -289,8 +300,6 @@ def ensure_shop_cta(description: object, shop_url: object) -> str:
     """
     text = str(description or "").strip()
     url = str(shop_url or "").strip()
-    # #Shorts adds nothing to reach, wherever it sits in the description.
-    text = re.sub(r"#shorts\b", "", text, flags=re.IGNORECASE)
     text = "\n".join(line.rstrip() for line in text.splitlines()).strip()
     if not url:
         return text

@@ -293,7 +293,9 @@ class OverseasCaptionTests(unittest.TestCase):
         ]
         positions = [text.index(heading) for heading in headings]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn("HASHTAGS : #oilpastel #sakuracraypas #crayonart #artprocess", text)
+        self.assertIn(
+            "HASHTAGS : #oilpastel #timelapse #japaneseart #artprocess #shorts", text
+        )
 
     def test_the_json_carries_the_same_block(self):
         metadata = self.build()
@@ -430,12 +432,17 @@ class ShopCallToActionTests(unittest.TestCase):
         self.assertIn(self.URL, body["snippet"]["description"])
         self.assertIn("Original artwork available at:", body["snippet"]["description"])
 
-    def test_shorts_is_stripped_from_the_description(self):
+    def test_shorts_is_kept_as_one_of_the_overseas_hashtags(self):
         gemini = "A warm story.\n\n#SakuraCrayPas #Shorts #OilPastelArt"
         text = mw.ensure_shop_cta(gemini, self.URL)
-        self.assertNotIn("#Shorts", text)
+        self.assertIn("#shorts", text)
         self.assertIn("#SakuraCrayPas", text)
         self.assertIn("#OilPastelArt", text)
+
+    def test_the_description_hashtags_are_the_overseas_art_set(self):
+        gemini = "A warm story.\n\n#oilpastel #timelapse #japaneseart #artprocess #shorts"
+        text = mw.ensure_shop_cta(gemini, self.URL)
+        self.assertEqual(text.splitlines()[-1], gemini.splitlines()[-1])
 
     def test_more_than_five_hashtags_are_trimmed_to_five(self):
         gemini = (

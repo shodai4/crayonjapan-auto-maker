@@ -399,8 +399,14 @@ def write_telop(
         primary_cta, secondary_cta = cta_ja, cta_en
     else:
         primary_cta, secondary_cta = cta_en, ""
-    ask_ja = str(params.get("cta_question_ja") or telop.DEFAULT_ASK_JA)
-    ask_en = str(params.get("cta_question_en") or telop.DEFAULT_ASK_EN)
+    ask_ja = (
+        str(params.get("cta_question_ja") or "").strip()
+        if "cta_question_ja" in params else telop.DEFAULT_ASK_JA
+    )
+    ask_en = (
+        str(params.get("cta_question_en") or "").strip()
+        if "cta_question_en" in params else telop.DEFAULT_ASK_EN
+    )
     primary_ask, secondary_ask = _on_screen_lines(ask_en, ask_ja, language_mode)
     font = str(settings.get("font") or "") or telop.detect_font()
 
@@ -730,6 +736,11 @@ def _publish_bundle(
     params = dict(params or improvement.active_params(config))
     language_mode = str(params.get("language_mode") or "en")
     tts_mode = str(params.get("tts_mode") or "short")
+    if tts_mode != "none" and improvement.narrated_seconds(params) <= 0:
+        # narration_ratio 0 means no voice: the drawing sound carries the Short.
+        print("      narration_ratio is 0: narration off (the drawing sound only)")
+        tts_mode = "none"
+    params["tts_mode"] = tts_mode
     drawing_volume = float(params.get("drawing_audio_volume") or 0.0)
 
     audio_path = f"{output_dir}/{base_name}.mp3"
@@ -819,9 +830,9 @@ def _publish_bundle(
     if quality_gate is not None and gate_settings.get("enabled", True):
         print("[5.5/6] Running the pre-upload quality gate...")
         try:
-            flash_seconds = float(params.get("hook_flash_seconds") or 0.4)
+            flash_seconds = float(params.get("hook_flash_seconds", 1.3))
         except (TypeError, ValueError):
-            flash_seconds = 0.4
+            flash_seconds = 1.3
         try:
             zoom_seconds = float(
                 (finale_plan or {}).get("zoom_outro_seconds") or ZOOM_OUTRO_SECONDS

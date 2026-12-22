@@ -50,6 +50,19 @@ class ChooseStyleTests(unittest.TestCase):
         with mock.patch.object(ai_writer.random, "choice", return_value="style_A_material"):
             self.assertEqual(ai_writer.choose_best_style(self.csv, CONFIG), "style_A_material")
 
+    def test_the_random_pick_uses_the_configured_weights(self):
+        seen = []
+
+        class Recorder:
+            def choice(self, seq):
+                seen.extend(seq)
+                return seq[0]
+
+        ai_writer.choose_best_style(self.csv, CONFIG, rng=Recorder())
+        self.assertEqual(seen.count("style_C_asmr"), 60)
+        self.assertEqual(seen.count("style_A_material"), 20)
+        self.assertEqual(seen.count("style_B_story"), 20)
+
     def test_best_performing_style_wins(self):
         write_csv(self.csv, STATS_ROWS)
         with mock.patch.object(ai_writer.random, "random", return_value=0.9):
@@ -569,10 +582,22 @@ class ParameterisedPromptTests(unittest.TestCase):
 
     def test_the_short_voice_asks_for_a_brief_timeline(self):
         prompt = ai_writer.build_script_prompt(
-            "style_B_story", CONFIG, params=self.params(target_duration_sec=28, narration_ratio=0.6)
+            "style_B_story", CONFIG,
+            params=self.params(target_duration_sec=28, narration_ratio=0.6, tts_mode="short"),
         )
         self.assertIn("stop talking", prompt)
         self.assertNotIn("3-35 s", prompt)
+
+    def test_the_default_voice_off_prompt_asks_for_a_short_written_story(self):
+        params = self.params()
+        prompt = ai_writer.build_script_prompt("style_C_asmr", CONFIG, params=params)
+        self.assertIn("voiceover OFF", prompt)
+        self.assertIn("English only", prompt)
+        self.assertIn(
+            "#oilpastel #timelapse #japaneseart #artprocess #shorts", " ".join(prompt.split())
+        )
+        low, high = ai_writer._narration_range("style_C_asmr", params)
+        self.assertIn(f"{low}-{high} words", prompt)
 
     def test_a_japanese_short_asks_for_the_japanese_hook_first(self):
         prompt = ai_writer.build_script_prompt(
@@ -811,8 +836,11 @@ class FallbackEnglishMotifTests(unittest.TestCase):
         script = self.script("GO_ポッキー", {"ポッキー": "Pocky"})
         body, hashtags = script["description"].rsplit("\n", 1)
         self.assertEqual(len(hashtags.split()), 5)
-        self.assertNotIn("#Shorts", script["description"])
-        self.assertIn("#CrayonJapan", hashtags)
+        self.assertIn("#oilpastel", hashtags)
+        self.assertIn("#timelapse", hashtags)
+        self.assertIn("#japaneseart", hashtags)
+        self.assertIn("#artprocess", hashtags)
+        self.assertIn("#shorts", hashtags)
         self.assertEqual(body.count("."), 2)
 
     def test_the_tags_are_all_english(self):

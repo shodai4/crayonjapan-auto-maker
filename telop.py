@@ -145,7 +145,9 @@ TITLE_SHADOW = 2
 # the narration runs so late that the captions are still on screen, the line
 # stacks just above them instead of drawing gold over white.
 CTA_FONT_SIZE = 64
-CTA_MAX_CHARS = 16
+# Wide enough for "Original oil pastel art" on one line so the shop line
+# wraps cleanly in two lines without an ellipsis.
+CTA_MAX_CHARS = 24
 CTA_MARGIN_V = BOTTOM_SAFE
 # Two caption lines plus a little air above them: the stacked line never draws
 # into the caption that is still on screen.
@@ -157,7 +159,7 @@ CTA_SECONDS = 3.6
 # NARRATION_TAIL_SECONDS after the last word).
 CTA_MIN_SECONDS = 2.4
 CTA_TAIL_SECONDS = 0.15
-DEFAULT_CTA_TEXT = "Follow for more oil pastel art!"
+DEFAULT_CTA_TEXT = "Original oil pastel art — link in bio"
 
 # Colours are ASS &HBBGGRR; gold RGB(255, 200, 20).
 ACCENT_COLOUR = "&H14C8FF&"
