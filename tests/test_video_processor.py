@@ -396,6 +396,20 @@ class ZoomOutroCommandTests(unittest.TestCase):
         self.assertIn("-shortest", cmd)
         self.assertEqual(cmd[-1], "zoom.mp4")
 
+    def test_a_voice_off_zoom_carries_the_recent_drawing_sound(self):
+        cmd = vp.build_zoom_outro_command(
+            "art.jpg", "zoom.mp4", duration=4.0,
+            audio_source="base.mp4", audio_start=30.0,
+        )
+        self.assertEqual(cmd[cmd.index("-ss") + 1], "30.000")
+        self.assertEqual(cmd[cmd.index("-ss") + 2], "-i")
+        self.assertEqual(cmd[cmd.index("-ss") + 3], "base.mp4")
+        joined = " ".join(cmd)
+        self.assertNotIn("anullsrc", joined)
+        self.assertIn("apad=whole_dur=4.000", cmd[cmd.index("-filter_complex") + 1])
+        self.assertIn("afade=t=out", cmd[cmd.index("-filter_complex") + 1])
+        self.assertEqual(cmd[-1], "zoom.mp4")
+
     def test_a_longer_zoom_renders_more_frames(self):
         cmd = vp.build_zoom_outro_command("art.jpg", "zoom.mp4", duration=6.0)
         self.assertEqual(cmd[cmd.index("-frames:v") + 1], "180")
@@ -437,6 +451,33 @@ class ZoomOutroCommandTests(unittest.TestCase):
         self.assertEqual(
             [name for name in os.listdir(self.tmp.name) if name.endswith("_zoom.mp4")], []
         )
+
+    def test_a_voice_off_finale_carries_the_drawing_sound_under_the_zoom(self):
+        base = os.path.join(self.tmp.name, "cut_base.mp4")
+        with open(base, "wb") as handle:
+            handle.write(b"cut")
+        artwork = os.path.join(self.tmp.name, "art_artwork.jpg")
+        with open(artwork, "wb") as handle:
+            handle.write(b"jpeg")
+        out = os.path.join(self.tmp.name, "cut_vertical.mp4")
+        commands = []
+
+        def runner(cmd):
+            commands.append(list(cmd))
+            target = cmd[-1]
+            if isinstance(target, str) and target.endswith(".mp4"):
+                with open(target, "wb") as handle:
+                    handle.write(b"segment")
+
+        with mock.patch.object(vp, "probe_duration", return_value=30.0):
+            vp.assemble_finale(
+                base, artwork, out, target_total=34.0, narration_seconds=None, runner=runner
+            )
+        zoom_command = " ".join(commands[0])
+        self.assertIn("cut_base.mp4", zoom_command)
+        self.assertIn("afade=t=out", zoom_command)
+        self.assertIn("-ss", commands[0])
+        self.assertNotIn("anullsrc", zoom_command)
 
     def test_a_narration_that_cannot_fit_is_reported(self):
         base = os.path.join(self.tmp.name, "cut_base.mp4")

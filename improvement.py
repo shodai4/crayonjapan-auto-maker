@@ -53,37 +53,38 @@ TTS_MODES = ("short", "full", "none")
 PACE_MODES = ("timelapse", "realtime_cuts")
 MIN_PACE_RUN = 2
 
-# The safe landing place: 20-30 s, the finished piece flashed at the start, the
-# drawing sound under the voice, English on screen, and a closing
-# question that asks for the next motif.
+# The global ASMR direction: no voiceover, the real pastel-on-paper sound
+# carries the Short, and every on-screen line is simple English for the
+# overseas audience. The reflection may tune the render inside the ranges,
+# but it can never move these three back (see decide_params).
 DEFAULT_PARAMS: Dict[str, object] = {
-    "target_duration_sec": 28.0,
+    "target_duration_sec": 34.0,
     "hook_style": "finish_flash_to_blank",
-    "hook_duration_sec": 2.4,
-    "hook_flash_seconds": 0.4,
+    "hook_duration_sec": 2.8,
+    "hook_flash_seconds": 1.3,
     "hook_audio_boost_db": 6.0,
-    "finish_hold_seconds": 2.5,
-    "drawing_audio_volume": 0.5,
-    "narration_ratio": 0.62,
+    "finish_hold_seconds": 3.0,
+    "drawing_audio_volume": 1.0,
+    "narration_ratio": 0.0,
     "tempo": 1.0,
     "language_mode": "en",
     "pace_mode": "timelapse",
-    "tts_mode": "short",
-    "cta_text": "Follow for more oil pastel art!",
-    "cta_text_ja": "フォローしてね！",
-    "cta_question_en": "What should I draw next?",
-    "cta_question_ja": "次は何を描いてほしい？",
+    "tts_mode": "none",
+    "cta_text": "Original oil pastel art — link in bio",
+    "cta_text_ja": "オリジナル原画はプロフィールのリンクから",
+    "cta_question_en": "",
+    "cta_question_ja": "",
 }
 
 # name -> (min, max); a value outside the range is clamped, never rejected.
 NUMERIC_BOUNDS: Dict[str, Tuple[float, float]] = {
-    "target_duration_sec": (20.0, 32.0),
+    "target_duration_sec": (20.0, 45.0),
     "hook_duration_sec": (1.2, 3.0),
-    "hook_flash_seconds": (0.0, 0.9),
+    "hook_flash_seconds": (0.0, 1.8),
     "hook_audio_boost_db": (0.0, 12.0),
     "finish_hold_seconds": (1.0, 5.0),
     "drawing_audio_volume": (0.0, 1.0),
-    "narration_ratio": (0.3, 0.95),
+    "narration_ratio": (0.0, 0.95),
     "tempo": (0.8, 2.0),
 }
 CHOICES: Dict[str, Sequence[str]] = {
@@ -100,6 +101,10 @@ TEXT_MAX_CHARS = 90
 WORDS_PER_SECOND = 2.7
 MIN_NARRATION_WORDS = 16
 MAX_NARRATION_WORDS = 120
+# With narration_ratio 0 the voice is off, but the script still carries a short
+# written story for the description, so the prompt asks for this many words.
+WRITTEN_NARRATION_MIN_WORDS = 16
+WRITTEN_NARRATION_MAX_WORDS = 32
 
 # Never let one Gemini answer throw away the whole learning history.
 HISTORY_LIMIT = 40
@@ -201,10 +206,14 @@ def narration_word_budget(params: Optional[Mapping[str, object]] = None) -> Tupl
     """The word range Gemini should write for this Short's voiceover."""
     chosen = dict(params or DEFAULT_PARAMS)
     try:
-        target = float(chosen.get("target_duration_sec", 28.0))
+        target = float(chosen.get("target_duration_sec", 34.0))
     except (TypeError, ValueError):
-        target = 28.0
-    ratio = _float(chosen.get("narration_ratio"), 0.62)
+        target = 34.0
+    ratio = _float(chosen.get("narration_ratio"), 0.0)
+    if ratio <= 0:
+        # Voice off: the narration field is a short written story, not a
+        # timed voiceover, so the spoken budget does not apply.
+        return WRITTEN_NARRATION_MIN_WORDS, WRITTEN_NARRATION_MAX_WORDS
     minutes = max(target * ratio, 0.0)
     centre = int(round(minutes * WORDS_PER_SECOND))
     centre = min(max(centre, MIN_NARRATION_WORDS), MAX_NARRATION_WORDS)
@@ -216,18 +225,21 @@ def narration_word_budget(params: Optional[Mapping[str, object]] = None) -> Tupl
 def narrated_seconds(params: Optional[Mapping[str, object]] = None) -> float:
     """How many seconds of the Short the voice is planned to fill."""
     chosen = dict(params or DEFAULT_PARAMS)
-    target = _float(chosen.get("target_duration_sec"), 28.0)
-    return round(max(target * _float(chosen.get("narration_ratio"), 0.62), 0.0), 2)
+    target = _float(chosen.get("target_duration_sec"), 34.0)
+    return round(max(target * _float(chosen.get("narration_ratio"), 0.0), 0.0), 2)
 
 
 def describe_params(params: Mapping[str, object]) -> str:
     """One log line: what this render will do differently."""
+    low, high = narration_word_budget(params)
+    voice = f"voice={params.get('tts_mode')}"
+    if str(params.get("tts_mode") or "") != "none" and high > 0:
+        voice += f" ({low}-{high} words)"
     return (
-        f"{_float(params.get('target_duration_sec'), 28):g}s target, "
-        f"hook={params.get('hook_style')} {_float(params.get('hook_duration_sec'), 2.4):g}s "
+        f"{_float(params.get('target_duration_sec'), 34):g}s target, "
+        f"hook={params.get('hook_style')} {_float(params.get('hook_duration_sec'), 2.8):g}s "
         f"(+{_float(params.get('hook_audio_boost_db'), 0):g}dB), "
-        f"voice={params.get('tts_mode')} ({narration_word_budget(params)[0]}-"
-        f"{narration_word_budget(params)[1]} words), "
+        f"{voice}, "
         f"lang={params.get('language_mode')}, "
         f"pace={params.get('pace_mode')}, "
         f"drawing sound={_float(params.get('drawing_audio_volume'), 0):.2f}, "
@@ -362,21 +374,26 @@ Decide the parameters for the NEXT Short. Rules:
   viewer got through (avg_view_seconds vs length_seconds).
 - A low retention with a long length means the opening or the pace is the
   problem, not only the duration.
-- Reward comments and loops: a question the viewer can answer in one word works
-  better than a generic "follow me".
+- Reward retention and loops. The closing line is the shop invitation
+  (an original oil pastel artwork, link in bio); keep it short and clear
+  rather than a generic "follow me" or a chatty question.
 - language_mode: "en" (English only). The channel is made for viewers overseas,
   so keep language_mode "en"; never switch it to "bilingual" or "ja".
+- The channel is ASMR-led: the real pastel-on-paper sound is the content and
+  the voiceover is off. When the current tts_mode is "none" and
+  narration_ratio is 0.0, keep them that way: never switch back to a spoken
+  narration or turn language_mode bilingual.
 - pace_mode: "timelapse" (the whole recording sped up) or "realtime_cuts"
   (motion-active moments at natural speed). Judge it by by_pace_mode, and hold
   one pace for at least 2 consecutive Shorts before switching: only propose a
   switch once each mode has 2 measured Shorts behind it.
-- tts_mode: "short" (a few sharp lines), "full" (the voice runs throughout),
-  "none" (drawing sound only).
+- tts_mode: "none" (drawing sound only; the default direction), "short" or
+  "full" (only if a human turned a voice on in config.yaml).
 - hook_style: "finish_flash_to_blank" (flash the finished artwork, then the
   blank page), "finish_preview" (the last seconds only), "text_only".
-- Allowed ranges: target_duration_sec 20-32, hook_duration_sec 1.2-3.0,
-  hook_flash_seconds 0-0.9, hook_audio_boost_db 0-12, finish_hold_seconds 1-5,
-  drawing_audio_volume 0-1, narration_ratio 0.3-0.95, tempo 0.8-2.0.
+- Allowed ranges: target_duration_sec 20-45, hook_duration_sec 1.2-3.0,
+  hook_flash_seconds 0-1.8, hook_audio_boost_db 0-12, finish_hold_seconds 1-5,
+  drawing_audio_volume 0-1, narration_ratio 0.0-0.95, tempo 0.8-2.0.
 
 Return strictly valid JSON, no markdown fences:
 {{
@@ -482,6 +499,26 @@ def decide_params(
             "the reflection may not switch it"
         )
         params["language_mode"] = base.get("language_mode", "en")
+    # The ASMR direction is locked the same way as the language: once the base
+    # has the voice off (tts_mode "none" / narration_ratio 0), the reflection
+    # cannot switch a spoken narration or a bilingual screen back on. This is
+    # what keeps the loop from undoing the overseas ASMR format by itself.
+    if str(base.get("tts_mode") or "") == "none" and str(params.get("tts_mode") or "") != "none":
+        log("[pdca] keeping tts_mode 'none': the reflection may not turn the voice back on")
+        params["tts_mode"] = "none"
+    if _float(base.get("narration_ratio"), 0.0) <= 0 and _float(params.get("narration_ratio"), 0.0) > 0:
+        log("[pdca] keeping narration_ratio 0.0: the reflection may not add a voiceover")
+        params["narration_ratio"] = 0.0
+    if str(params.get("tts_mode") or "") == "none":
+        # With no voice, the drawing sound is the whole soundtrack; never let
+        # the loop turn it down below an audible floor (or silence the Short).
+        floor = min(max(_float(base.get("drawing_audio_volume"), 0.0), 0.8), 1.0)
+        if _float(params.get("drawing_audio_volume"), 0.0) < floor:
+            log(
+                f"[pdca] keeping drawing_audio_volume at least {floor:g}: "
+                "the voice is off, so the drawing sound is the content"
+            )
+            params["drawing_audio_volume"] = floor
     # The pace is a controlled experiment, held for MIN_PACE_RUN consecutive
     # Shorts before it may switch. The recent rows are the memory here - the
     # reflection's choice is not carried forward as the next run's base, so
